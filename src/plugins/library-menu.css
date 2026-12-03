@@ -1,0 +1,18 @@
+.hpp-library-page :is(.hpp-library-cover,.hpp-cloud-cover) :is(.hpp-poster,.hpp-cached-poster),.hpp-cached-open .hpp-cached-poster{-webkit-touch-callout:none;user-select:none;touch-action:pan-y}
+.hpp-library-page .hpp-local-entry:has(>.hpp-library-action-cover){position:relative;min-width:0}
+.hpp-library-page :is(.hpp-library-cover,.hpp-cached-open) h3{display:block;width:100%;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;-webkit-line-clamp:initial}
+.hpp-library-action-cover{position:absolute;z-index:9;inset:0 0 auto;border-radius:12px;color:#fff;}
+.hpp-library-action-cover[hidden]{display:none}
+.hpp-library-action-panel{display:flex;flex-direction:column;width:100%;height:100%;overflow:hidden;border-radius:inherit;box-sizing:border-box;background:#17181de8;color:#fff;padding:5px;box-shadow:inset 0 0 0 .5px #fff3;backdrop-filter:blur(10px)}
+.hpp-library-action-panel header{display:flex;align-items:center;justify-content:space-between;gap:3px;padding:0 1px 3px 3px}
+.hpp-library-action-panel header strong{font-size:11px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fffc}
+.hpp-library-action-panel header button{flex:0 0 32px;display:grid;place-items:center;height:32px;padding:0;border-radius:8px;background:#ffffff14;color:#fff}
+.hpp-library-action-items{overflow:auto;min-height:0;overscroll-behavior:contain;touch-action:pan-y}
+.hpp-library-action-items button{display:flex;align-items:center;gap:6px;min-height:34px;width:100%;padding:5px 4px;text-align:left;border-radius:7px;font-size:12px;line-height:1.25;color:#fff}
+.hpp-library-action-items button:is(:hover,:focus-visible){background:#ffffff1c}
+.hpp-library-action-items svg{flex:none}
+.hpp-library-action-items p{padding:3px 4px;font-size:10px;color:#fffa;line-height:1.3}
+.hpp-library-action-items button.hpp-cached-remove{color:#ff949a}
+@media(prefers-reduced-motion:no-preference){.hpp-library-action-panel{animation:library-action-appear .15s ease-out both}@keyframes library-action-appear{from{opacity:0}}}
+
+.hpp-library-page .hpp-cloud-cover{width:100%;min-width:0;text-align:left}.hpp-library-page .hpp-cloud-cover strong{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

@@ -1,0 +1,69 @@
+name: HGhubDuoSimulator
+options:
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  HGhubDuoSimulator:
+    type: application
+    platform: iOS
+    sources:
+      - main.m
+      - HGNativeChrome.m
+      - HGMigrationCamera.m
+      - HGCachedPhotoExport.m
+      - HGHlsRemux.c
+      - path: Assets.xcassets
+        buildPhase: resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: "HGhub+"
+        CFBundleShortVersionString: "1.2.24"
+        CFBundleVersion: "46"
+        NSCameraUsageDescription: "扫描另一台设备上的 HGhub+ 迁移码。"
+        NSPhotoLibraryAddUsageDescription: "将你选择的已缓存视频保存到照片。"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneClassName: UIWindowScene
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hghub.player.duotest
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTED_PLATFORMS: "iphonesimulator iphoneos"
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": "NO"
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/../.duo-tools/target/aarch64-apple-ios-sim/debug $(SRCROOT)/../.duo-tools/ffmpeg/iphonesimulator/lib $(TOOLCHAIN_DIR)/usr/lib/swift/iphonesimulator"
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(SRCROOT)/../.duo-tools/target/aarch64-apple-ios/debug $(SRCROOT)/../.duo-tools/ffmpeg/iphoneos/lib $(TOOLCHAIN_DIR)/usr/lib/swift/iphoneos"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/../.duo-tools/ffmpeg/$(PLATFORM_NAME)/include"
+        "HG_RUST_ARCHIVE[sdk=iphoneos*]": "$(SRCROOT)/../.duo-tools/target/aarch64-apple-ios/debug/libhuangguo_client_lib.a"
+        "HG_RUST_ARCHIVE[sdk=iphonesimulator*]": "$(SRCROOT)/../.duo-tools/target/aarch64-apple-ios-sim/debug/libhuangguo_client_lib.a"
+        OTHER_LDFLAGS: '"$(HG_RUST_ARCHIVE)" -lavformat -lavcodec -lavutil'
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: WebKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreHaptics.framework
+      - sdk: CoreImage.framework
+      - sdk: Photos.framework
+      - sdk: PhotosUI.framework
+      - sdk: Vision.framework
+      - sdk: ImageIO.framework
+      - sdk: Network.framework
+      - sdk: CFNetwork.framework
+      - sdk: CoreFoundation.framework

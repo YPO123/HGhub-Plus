@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+const {outputFiles}=await build({entryPoints:["src/plugins/adaptiveQuality.ts"],bundle:true,write:false,format:"esm"});
+const {lowerPlaybackQuality}=await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].text).toString("base64"));
+const streams=[{index:1,height:480},{index:2,height:1080},{index:3,label:"高清 720p"},{index:4, label:"线路 360"}];
+const source={pluginId:"source",serverId:"main",streams,streamIndex:2};
+const choices={source};
+const first=lowerPlaybackQuality(choices,new Set());
+assert.deepEqual(first.update,{streamIndex:3,resolverStreamIndex:0});
+assert.deepEqual(lowerPlaybackQuality(choices,new Set([first.key])).update,{streamIndex:1,resolverStreamIndex:0});
+assert.equal(lowerPlaybackQuality({source:{...source,streamIndex:1}},new Set()),undefined);
+assert.equal(lowerPlaybackQuality({source:{...source,streams:[streams[1]]}},new Set()),undefined);
+const resolver={...source,pluginId:"resolver",serverId:"actual"};
+assert.deepEqual(lowerPlaybackQuality({...choices,resolver},new Set()).update,{resolverStreamIndex:3});
+assert.equal(lowerPlaybackQuality({...choices,resolver:{...resolver,streams:[streams[1]]}},new Set()),undefined,"Do not silently change the route stage to guess a lower stream.");
+console.log("Adaptive quality: lower confirmed heights only, skip attempted streams and preserve selected stage/server.");

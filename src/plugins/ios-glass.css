@@ -1,0 +1,436 @@
+/* Keep only the area actually occupied by the outer camera, Island or status bar. */
+html[data-hghub-horizontal] {
+  --hg-duo-row-top: 26px;
+  --hg-duo-status-space: min(calc(100vw - 116px), max(14px, env(safe-area-inset-right, 0px), var(--hg-native-status-right, 0px)));
+}
+.plat-ios {
+  --hg-safe-left: env(safe-area-inset-left, 0px);
+  --hg-safe-right: env(safe-area-inset-right, 0px);
+  --hg-tabbar-bottom: clamp(9px, calc(env(safe-area-inset-bottom, 0px) * .48), 17px);
+  --hg-tabbar-height: 52px;
+  --hg-tabbar-drop: 5px;
+  --hg-divider-size: 2px;
+  --hg-divider-color: #ffffff30;
+  --hg-action-column-width: 56px;
+  --hg-action-icon-size: 39px;
+  --hg-action-row-height: clamp(44px, 7.1dvh, 56px);
+  --hg-action-bottom: calc(100px + clamp(36px, 8dvh, 62px));
+  --hg-watch-row-height: 44px;
+  --hg-watch-row-gap: 17px;
+  --hg-watch-footer-offset: 4px;
+  --hg-synopsis-descender-space: 5px;
+  --hg-tabbar-space: calc(var(--hg-tabbar-height) + var(--hg-tabbar-bottom) + 6px);
+  --hg-glass-bg: rgba(35, 39, 49, .77);
+  --hg-glass-edge: rgba(255, 255, 255, .19);
+  --hg-glass-highlight: rgba(255, 255, 255, .12);
+  --hg-glass-panel: rgba(24, 27, 35, .86);
+}
+.theme-light .plat-ios {
+  --hg-glass-bg: rgba(247, 249, 253, .82);
+  --hg-glass-edge: rgba(32, 44, 66, .15);
+  --hg-glass-highlight: rgba(255, 255, 255, .74);
+  --hg-glass-panel: rgba(245, 247, 252, .88);
+}
+.plat-ios .hpp-header,
+.plat-ios .refined-mobile > header,
+.plat-ios .refined-mobile.refined-search .refined-search-console {
+  padding-left: calc(16px + var(--hg-safe-left)) !important;
+  padding-right: calc(16px + var(--hg-safe-right)) !important;
+}
+.plat-ios .hg-preview-heading {
+  padding-left: calc(20px + var(--hg-safe-left));
+  padding-right: calc(20px + var(--hg-safe-right));
+}
+.plat-ios :is(.legacy-playback-settings, .hg-fullscreen-top-actions) {
+  right: calc(16px + var(--hg-safe-right));
+}
+.plat-ios .hg-preview-pager { right: calc(26px + var(--hg-safe-right)); }
+.plat-ios .hg-preview-copy { right: max(86px, var(--hg-safe-right)); }
+.plat-ios .hg-preview-actions {
+  right: max(21px, calc(var(--hg-safe-right) + 4px));
+  width: var(--hg-action-column-width);
+  padding: 0;
+  gap: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.plat-ios .hg-preview-actions > button {
+  width: 100%;
+  height: var(--hg-action-row-height);
+  min-height: var(--hg-action-row-height);
+  padding: 0;
+  background: transparent;
+}
+.plat-ios .hg-preview-actions > button > span {
+  width: var(--hg-action-icon-size);
+  height: var(--hg-action-icon-size);
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.plat-ios .hg-preview-actions > button > span svg { width: var(--hg-action-icon-size); height: var(--hg-action-icon-size); filter: drop-shadow(0 1px 2px #0009); }
+/* Align the visible marks, rather than the edges of their SVG boxes. */
+.hg-preview-actions [data-feed-action="like"] svg { transform: translateY(3px) scale(.91); }
+.hg-more-media-actions [data-feed-action="like"] svg { transform: translateY(-1px) scale(.91); }
+.hg-preview-actions [data-feed-action="favorite"] svg,
+.hg-more-media-actions [data-feed-action="favorite"] svg { transform: scale(.88); }
+.plat-ios .hg-preview-actions > button:active { opacity: .72; }
+/* Leave room around the system strip without letterboxing the video. */
+
+
+.plat-ios .is-immersive .hpp-content-settings { right: calc(24px + var(--hg-safe-right)); }
+.plat-ios .refined-mobile .search-scope-trigger { margin-left: calc(16px + var(--hg-safe-left)); }
+.plat-ios .hg-sheet-panel { padding-inline: var(--hg-safe-left) var(--hg-safe-right); }
+
+.plat-ios .hg-preview-heading,
+.plat-ios .hg-preview-pager,
+.plat-ios .hg-mobile-control-row,
+.plat-ios .legacy-playback-settings,
+.plat-ios .hg-fullscreen-top-actions,
+.plat-ios .hg-resume-glass,
+.plat-ios .hg-play-toggle,
+.plat-ios .playback-unlock,
+.plat-ios .is-immersive .hpp-content-settings {
+  --hg-glass-bg: rgba(35, 39, 49, .75);
+  --hg-glass-edge: rgba(255, 255, 255, .20);
+  --hg-glass-highlight: rgba(255, 255, 255, .15);
+}
+.plat-ios .legacy-playback-settings,
+.plat-ios .hg-fullscreen-top-actions > button,
+.plat-ios .hg-resume-glass,
+.plat-ios .hg-play-toggle,
+.plat-ios .playback-unlock,
+.plat-ios .hg-preview-pager button,
+.plat-ios .hg-mobile-control-row > button,
+.plat-ios .hpp-header .plugin-mobile-import,
+.plat-ios .refined-search-console > button,
+.plat-ios .hpp-content-settings > summary {
+  background: linear-gradient(160deg, var(--hg-glass-highlight), transparent 58%), var(--hg-glass-bg);
+  border: 1px solid var(--hg-glass-edge);
+  box-shadow: inset 0 1px rgba(255, 255, 255, .16), 0 3px 12px rgba(0, 0, 0, .14);
+  -webkit-backdrop-filter: blur(16px) saturate(1.45);
+  backdrop-filter: blur(16px) saturate(1.45);
+}
+.plat-ios .hg-tabbar {
+  inset: auto 0 0;
+  box-sizing: border-box;
+  height: var(--hg-tabbar-space);
+  padding: calc(6px + var(--hg-tabbar-drop)) max(10px, var(--hg-safe-right))
+    calc(var(--hg-tabbar-bottom) - var(--hg-tabbar-drop)) max(10px, var(--hg-safe-left));
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  pointer-events: none;
+}
+.plat-ios .hg-tabbar::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--hg-divider-size) / -2) 0 auto;
+  height: var(--hg-divider-size);
+  background: var(--hg-divider-color);
+}
+.plat-ios .hg-tabbar[data-tone="light"]::before { background: #00000024; }
+.plat-ios:has(.hg-home-slot[data-tab-visible="true"] .hg-preview-footer input) .hg-tabbar[data-over-video="true"]::before {
+  visibility: hidden;
+}
+.plat-ios .hg-tabbar > div { height: 100%; padding: 0; }
+.plat-ios .hg-tabbar button { flex-direction: column; gap: 3px; color: #ffffffa6; pointer-events: auto; }
+.plat-ios .hg-tabbar button[aria-current] { color: #fff; }
+.plat-ios .hg-tabbar button span { font-size: 11px; }
+.plat-ios .hg-tabbar button > svg { transform: translateY(-3px); }
+.plat-ios .hg-tabbar[data-tone="light"] button { color: #0008; }
+.plat-ios .hg-tabbar[data-tone="light"] button[aria-current] { color: #161618; }
+.plat-ios .hg-tabbar[data-over-video="false"] {
+  background: var(--p-bg);
+}
+.plat-ios .hg-tabbar[data-over-video="true"] button {
+  filter: drop-shadow(0 1px 2px #000b);
+}
+.plat-ios .hg-mobile-control-row > button,
+.plat-ios .plugin-mobile-import {
+  border-radius: 50%;
+}
+.plat-ios :is(.hg-detail-sheet, .hpp-source-picker, .hg-sheet-panel) {
+  background: var(--hg-glass-panel);
+  -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  backdrop-filter: blur(20px) saturate(1.3);
+}
+.plat-ios .hg-tabbar button:focus-visible { outline: 2px solid var(--p-primary); outline-offset: -3px; border-radius: 999px; }
+@media (prefers-reduced-transparency: reduce) {
+  .plat-ios .legacy-playback-settings,
+.plat-ios .hg-fullscreen-top-actions > button,
+.plat-ios .hg-resume-glass,
+.plat-ios .hg-play-toggle,
+.plat-ios .playback-unlock,
+.plat-ios .hg-preview-pager button,
+.plat-ios .hg-mobile-control-row > button,
+.plat-ios .hpp-header .plugin-mobile-import,
+.plat-ios .refined-search-console > button,
+.plat-ios .hpp-content-settings > summary,
+.plat-ios .hg-detail-sheet,
+.plat-ios .hpp-source-picker,
+.plat-ios .hg-sheet-panel {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: #292d37;
+  }
+.theme-light .plat-ios .hpp-header .plugin-mobile-import,
+.theme-light .plat-ios .refined-search-console > button,
+.theme-light .plat-ios .hg-detail-sheet,
+.theme-light .plat-ios .hpp-source-picker,
+.theme-light .plat-ios .hg-sheet-panel { background-color: #f3f5f9; }
+}
+
+/* Keep measurable tap targets but never paint the web play/pause fallback
+   during the asynchronous UIKit overlay update or while a sheet owns focus. */
+html[data-hg-native-glass] .plat-ios :is(.hg-resume-glass,.hg-play-toggle),
+.plat-ios [data-native-glass-backed] {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  color: transparent !important;
+  pointer-events: none !important;
+}
+html[data-hg-native-glass] .plat-ios :is(.hg-resume-glass,.hg-play-toggle) > *,
+.plat-ios [data-native-glass-backed] > *,
+.plat-ios [data-native-glass-backed] > *::before { opacity: 0 !important; }
+
+/* Leave the right-hand horizontal native status strip and Island to iOS. */
+html[data-hghub-horizontal] .plat-ios .hg-preview-heading {
+  right: 0;
+  padding-top: var(--hg-duo-row-top);
+  padding-right: var(--hg-duo-status-space);
+  padding-bottom: 10px;
+  justify-content: space-between;
+  column-gap: 6px;
+  pointer-events: none;
+}
+html[data-hghub-horizontal] .plat-ios .hg-preview-top-icons button { pointer-events: auto; }
+html[data-hghub-horizontal] .plat-ios .hg-preview-heading .hg-preview-source { display: none; }
+
+
+/* Compact black episode row and a separate, thumb-free scrub line. */
+.plat-ios .hg-preview-footer {
+  left: 0;
+  right: 0;
+  padding: 0 max(16px, var(--hg-safe-right)) 1px max(16px, var(--hg-safe-left));
+  border-radius: 0;
+  background: transparent;
+}
+.plat-ios .hg-home-slot[data-tab-visible="true"] .hg-preview-footer {
+  bottom: calc(var(--hg-tabbar-space) - var(--hg-watch-footer-offset));
+  padding-bottom: calc(var(--hg-watch-row-gap) + var(--hg-watch-footer-offset));
+}
+.plat-ios .hg-home-slot[data-tab-visible="true"] .hg-preview-footer input {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(var(--hg-watch-footer-offset) - 12px);
+}
+.plat-ios .hg-preview-copy { bottom: 78px; }
+.plat-ios .hg-home-slot[data-tab-visible="true"] .hg-preview-copy {
+  bottom: calc(var(--hg-tabbar-space) + var(--hg-watch-row-height) + 2 * var(--hg-watch-row-gap) - var(--hg-synopsis-descender-space));
+}
+.plat-ios .hg-preview-watch {
+  height: var(--hg-watch-row-height);
+  min-height: var(--hg-watch-row-height);
+  padding-inline: 12px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, .78);
+  font-size: 13px;
+}
+.plat-ios .hg-preview-footer input {
+  height: 24px;
+  background: transparent;
+  --hg-track-size: var(--hg-divider-size);
+}
+.plat-ios .hg-preview-footer input[data-pressing="true"] { --hg-track-size: 5px; }
+.plat-ios .hg-preview-footer input::-webkit-slider-runnable-track { height: var(--hg-track-size); border-radius: 0; background: linear-gradient(to right, #eee var(--progress), var(--hg-divider-color) var(--progress)); }
+.plat-ios .hg-preview-footer input::-webkit-slider-thumb { width: 0; height: 0; border: 0; margin: 0; background: transparent; }
+.plat-ios .hg-preview-footer input::-moz-range-track,
+.plat-ios .hg-preview-footer input::-moz-range-progress { height: var(--hg-track-size); }
+.plat-ios .hg-preview-footer input::-moz-range-thumb { width: 0; height: 0; border: 0; background: transparent; }
+.plat-ios .hg-preview-footer input:focus-visible { outline: 1px solid #fff9; outline-offset: -1px; }
+
+.plat-ios .hg-preview-actions { bottom: var(--hg-action-bottom); }
+.plat-ios .hg-home-slot[data-tab-visible="true"] .hg-preview-actions { bottom: calc(var(--hg-tabbar-space) + var(--hg-action-bottom)); }
+
+/* Solid browse tabs have a separate dock; leave room below the last row. */
+.plat-ios .hg-browse-slot[data-tab-visible="true"] .hpp-scroll > .hpp-content,
+.plat-ios .hg-browse-slot[data-tab-visible="true"] .refined-search-scroll {
+  padding-bottom: 36px;
+}
+.plat-ios .hg-browse-slot[data-tab-visible="true"] :is(.hpp-scroll, .refined-search-scroll) {
+  scroll-padding-bottom: 28px;
+}
+
+/* Fit My and Settings in the free left side of the Duo status row. */
+.plat-ios .hpp-library-page .library-settings {
+  width: 44px; height: 44px; display: grid; place-items: center;
+  padding: 0; border: 0; background: transparent; box-shadow: none;
+}
+.plat-ios .hpp-library-page > .hpp-header > .library-settings { margin-left: auto; }
+html[data-hghub-horizontal] .plat-ios .hpp-library-page > .hpp-header {
+  width: 100%;
+  padding-right: max(var(--hg-duo-status-space), var(--hg-safe-right)) !important;
+  min-height: 0;
+  padding-top: var(--hg-duo-row-top) !important;
+  padding-bottom: 8px !important;
+}
+html[data-hghub-horizontal] .plat-ios .settings-compact-header {
+  padding-top: var(--hg-duo-row-top);
+  padding-right: var(--hg-duo-status-space);
+}
+.plat-ios .refined-mobile .settings-scroll {
+  padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));
+}
+
+html[data-hghub-horizontal] .plat-ios .refined-mobile.refined-search .refined-search-console {
+  width: 100%;
+  padding-top: var(--hg-duo-row-top) !important;
+  padding-right: var(--hg-duo-status-space) !important;
+  padding-bottom: 10px !important;
+}
+html[data-hghub-horizontal] .plat-ios .refined-search-console form { width: 100%; min-width: 0; }
+
+html[data-hghub-horizontal] .plat-ios .hpp-page > .hpp-header,
+html[data-hghub-horizontal] .plat-ios .hpp-category-page > header {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding-top: var(--hg-duo-row-top) !important;
+  padding-bottom: 8px !important;
+  min-height: calc(var(--hg-duo-row-top) + 44px + 8px);
+}
+html[data-hghub-horizontal] .plat-ios .hpp-page:not(.hpp-library-page) > .hpp-header,
+html[data-hghub-horizontal] .plat-ios .hpp-category-page > header {
+  padding-right: var(--hg-duo-status-space) !important;
+}
+html[data-hghub-horizontal] .plat-ios .hpp-plugins-page > .hpp-header > div{
+  overflow:hidden;
+}
+html[data-hghub-horizontal] .plat-ios .hpp-plugins-page > .hpp-header h1{
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  overflow:hidden;
+}
+
+/* Keep the dragging page opaque; a live blur over video costs a composition pass. */
+.plat-ios .hg-detail-sheet[data-swipe] {
+  background: var(--p-s1);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (min-width: 600px) and (orientation: landscape) {
+  .plat-ios .hg-tabbar {
+    padding-inline: max(10px, var(--hg-safe-left), var(--hg-safe-right));
+  }
+  .plat-ios .hg-tabbar button {
+    padding-top: 8px;
+  }
+}
+
+
+.plat-ios .hg-home-slot[data-tab-visible="true"] .hg-no-work-link .hg-preview-copy{
+  bottom:calc(var(--hg-tabbar-space) + var(--hg-watch-row-gap) - var(--hg-synopsis-descender-space));
+}
+.plat-ios .hg-watch-feed .hg-preview-footer{
+  padding:0 max(12px,var(--hg-safe-right)) 0 max(12px,var(--hg-safe-left));
+}
+.plat-ios .hg-watch-feed .hg-preview-actions{bottom:calc(var(--sab,0px) + var(--hg-action-bottom))}
+html[data-hghub-horizontal] .plat-ios .hg-watch-feed .hg-preview-top-icons{gap:0}
+html[data-hghub-horizontal] .plat-ios .hg-watch-feed .hg-preview-top-icons button{width:40px}
+
+/* Keep the Duo's original left alignment with side space. Cover and pinch
+   framing supply their own centered object-position on the video. */
+html[data-hghub-closed] .plat-ios .hg-player-ui:not(.is-mobile-fullscreen) video[data-hg-main-video]{object-position:left center}
+
+/* Full-canvas Duo detail uses the same top row as the feed's icons. */
+html[data-hghub-horizontal] .plat-ios .hg-detail-sheet[data-swipe] .hg-detail-heading {
+  padding-top: var(--hg-duo-row-top);
+  padding-left: max(14px, var(--hg-safe-left));
+  padding-right: max(var(--hg-duo-status-space), var(--hg-safe-right));
+  padding-bottom: 10px;
+  column-gap: 4px;
+}
+html[data-hghub-horizontal] .plat-ios .hg-detail-sheet[data-swipe] .hg-detail-leading { min-width:0; }
+html[data-hghub-horizontal] .plat-ios .hg-detail-sheet[data-swipe] .hg-detail-leading h2 {
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:18px;
+}
+html[data-hghub-horizontal] .plat-ios .hg-detail-sheet[data-swipe] .hg-detail-actions {
+  flex:none; gap:0; align-items:center;
+}
+html[data-hghub-horizontal] .plat-ios .hg-detail-sheet[data-swipe] .hg-detail-actions button[data-detail-action],
+html[data-hghub-horizontal] .plat-ios .hg-detail-sheet[data-swipe] .hg-detail-actions .hg-feedback-anchor > button {
+  width:clamp(35px,10vw,44px); height:44px; flex:none;
+}
+
+.plat-ios [data-hg-stack-page][data-hg-back-slide]{
+  transform:translate3d(var(--hg-back-x,0px),0,0);will-change:transform;
+  box-shadow:-10px 0 25px #0004;
+}
+.plat-ios [data-hg-stack-page][data-hg-back-slide="settle"]{transition:transform 170ms cubic-bezier(.22,.8,.3,1)}
+.plat-ios .win-main[data-hg-back-peek]>[data-hg-stack-page="previous"]{visibility:visible;pointer-events:none}
+.plat-ios .win-main[data-hg-back-peek]:not(:has(>[data-hg-stack-page="previous"]))>[data-hg-back-base="true"]{display:block;pointer-events:none}
+
+
+.refined-mobile .hpp-library-swipe{position:relative;overflow:hidden;touch-action:pan-y;min-height:0;flex:1}
+.hpp-library-swipe>.hpp-library-pane{position:absolute;inset:0;transform:translate3d(calc(var(--library-drag-x,0px) + var(--library-pane-x,0%)),0,0)}
+.hpp-library-swipe>.hpp-library-pane[data-side="before"]{--library-pane-x:-100%}
+.hpp-library-swipe>.hpp-library-pane[data-side="after"]{--library-pane-x:100%}
+.hpp-library-swipe[data-library-moving]>.hpp-library-pane{will-change:transform}
+.hpp-library-swipe[data-library-moving="settle"]>.hpp-library-pane{transition:transform 165ms cubic-bezier(.22,.8,.3,1)}
+@media(pointer:coarse){
+  .plat-ios .hg-preview-footer input:focus,.plat-ios .hg-preview-footer input:focus-visible {
+    outline:none;box-shadow:none;-webkit-tap-highlight-color:transparent;
+  }
+}
+
+html[data-hghub-horizontal] .plat-ios .legacy-playback-settings {
+  right: max(var(--hg-duo-status-space), calc(16px + var(--hg-safe-right)));
+}
+
+/* Leaving playback moves the controls, never the displayed frame. */
+.plat-ios [data-hg-stack-page][data-hg-video-back="true"]{transform:none;box-shadow:none;transition:none}
+.plat-ios [data-hg-video-back="true"] .hg-player-ui :is(.hg-preview-heading,.hg-preview-copy,.hg-preview-actions,.hg-preview-footer,.hg-watch-heading,.desktop-controls,.hg-fullscreen-top-actions,.hg-mobile-controls){
+  translate:var(--hg-back-x,0px) 0;
+}
+.plat-ios [data-hg-video-back="true"][data-hg-back-slide="settle"] .hg-player-ui :is(.hg-preview-heading,.hg-preview-copy,.hg-preview-actions,.hg-preview-footer,.hg-watch-heading,.desktop-controls,.hg-fullscreen-top-actions,.hg-mobile-controls){
+  transition:translate 170ms cubic-bezier(.22,.8,.3,1);
+}
+
+@media(prefers-reduced-motion:no-preference){
+  .plat-ios [data-hg-stack-kind="settings"][data-hg-stack-page="top"]:not([data-hg-back-slide]){
+    animation:hg-settings-push-in 215ms cubic-bezier(.22,.8,.3,1);
+  }
+}
+@keyframes hg-settings-push-in{
+  from{transform:translate3d(100%,0,0)}
+  to{transform:translate3d(0,0,0)}
+}
+
+.plat-ios .win-main:has(>[data-hg-stack-kind="settings"][data-hg-stack-page="top"])>[data-hg-back-base="true"]{
+  display:block;pointer-events:none;
+}
+
+@media(prefers-reduced-motion:no-preference){
+  .plat-ios [data-hg-category-route]{
+    animation:hg-category-push-in 215ms cubic-bezier(.22,.8,.3,1);
+  }
+}
+@keyframes hg-category-push-in{
+  from{transform:translate3d(100%,0,0)}
+  to{transform:translate3d(0,0,0)}
+}
+.plat-ios .win-main:has(>[data-hg-category-route][data-hg-stack-page="top"])>[data-hg-back-base="true"]{
+  display:block;pointer-events:none;
+}
+html[data-hghub-horizontal] .plat-ios :is([data-hg-category-route],.hpp-category-page) .hpp-content-header-title{
+  flex:1 1 0;min-width:0;overflow:hidden;
+}
+html[data-hghub-horizontal] .plat-ios [data-hg-category-route] .hpp-header-tools,
+html[data-hghub-horizontal] .plat-ios [data-hg-category-route] .hpp-content-nav-button{
+  flex:none;
+}
