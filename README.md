@@ -11,10 +11,44 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/YPO123/HGhub-Plus/releases/tag/v1.2.31">v1.2.31</a>
-  · <a href="DuoSimulator/README.md">安装与签名</a>
+  <a href="https://github.com/YPO123/HGhub-Plus/releases/latest">查看最新发布</a>
+  · <a href="#下载与安装">安装到 iPhone</a>
   · <a href="CHANGELOG.md">更新日志</a>
 </p>
+
+## 下载与安装
+
+**当前公开版：v1.2.31（Build 53）。本版本只发布源码。** [Releases](https://github.com/YPO123/HGhub-Plus/releases/latest) 的 `Source code (zip)` 和 `Source code (tar.gz)` 都是源代码，不是在 iPhone 上点开就能装的文件。没有 App Store、TestFlight 或可直接下载的 IPA；目前需要 Mac 和 Xcode 才能安装。
+
+| 你想做什么 | 选这个方式 |
+| --- | --- |
+| 装到自己的 iPhone 或 iPhone Duo | 下载源码，在 Xcode 用自己的 Apple 开发签名运行。见下方步骤。 |
+| 先在 Mac 上看看效果，不装到手机 | [用 Xcode 跑 iPhone 模拟器](DuoSimulator/README.md)，不用真机签名。 |
+
+<details>
+<summary><strong>展开：从源码安装到 iPhone</strong></summary>
+
+1. 准备一台 Apple 芯片的 Mac、带 iOS 27.1 或更新 SDK 的 Xcode、Node.js 22、pnpm 和通过 `rustup` 安装的 Rust。这里的 SDK 版本是编译要求，不是手机系统的最低版本。
+2. 从 [v1.2.31 的 Assets](https://github.com/YPO123/HGhub-Plus/releases/tag/v1.2.31) 下载 **Source code (zip)**，在 Mac 解压。用终端进入有 `package.json` 的文件夹，运行：
+
+   ```sh
+   pnpm install --frozen-lockfile
+   pnpm build
+   rustup target add aarch64-apple-ios
+   zsh scripts/build-ios-hls-remux.sh iphoneos
+   export CARGO_TARGET_DIR="$PWD/.duo-tools/target"
+   cargo build --manifest-path src-tauri/Cargo.toml --locked --target aarch64-apple-ios --lib
+   open DuoSimulator/HGhubDuoSimulator.xcodeproj
+   ```
+
+3. 用数据线连接并解锁 iPhone，按提示信任这台 Mac。打开 Xcode 的 `HGhubDuoSimulator` target，在 **Signing & Capabilities** 打开 **Automatically manage signing**，选择自己的 Team。如果 Bundle Identifier 提示不可用，改成自己能注册的唯一标识。
+4. 在 Xcode 顶部选你的 iPhone，当成运行目标点 **▶ Run**（`⌘R`）。如果提示需要 Developer Mode，在 iPhone 的「设置 → 隐私与安全性 → 开发者模式」开启，重启并按提示确认，再回 Xcode 点运行。
+
+签名或配对卡住时，见 Apple 的[在真机上运行](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)和[开启开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)说明。
+
+</details>
+
+**更新版本：** 先在 App 的「设置 → 设备迁移 → 导出」留一份备份。去 Releases 下载新版本源码，重新构建；尽量沿用原来的签名 Team 和 Bundle Identifier，覆盖安装前不要先卸载。备份不包含已下载的视频。
 
 ## 展开也好看，合上也好用
 
@@ -44,9 +78,7 @@
 
 HGhub+ 是播放器，不是视频服务。**不附带片源、第三方插件、账号或订阅列表。** 安装后，从「我的 → 插件中心 → 导入与订阅」添加自己信任且有权使用的来源。离线和导出取决于片源和格式，不绕过 DRM 或来源限制。
 
-当前公开源码版本是 **v1.2.31（Build 53）**，已在 iPhone Duo 真机覆盖安装并核对版本。可用 Xcode 跑模拟器，或用自己的 Apple Development 证书签名装到 iPhone。本项目没有 App Store 版或预签名 IPA。
-
-[从源码运行](DuoSimulator/README.md) · [插件开发文档](docs/plugin-protocol/README.md) · [反馈与贡献](CONTRIBUTING.md)
+[安装到 iPhone](#下载与安装) · [插件开发文档](docs/plugin-protocol/README.md) · [反馈与贡献](CONTRIBUTING.md)
 
 ### 从原版 macOS 迁移
 
