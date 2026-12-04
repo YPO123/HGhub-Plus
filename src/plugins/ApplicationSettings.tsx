@@ -99,8 +99,11 @@ export default function ApplicationSettings({ onBack }: { onBack: () => void }) 
         <Setting icon={<IHeart size={16}/>} title="点赞后自动缓存" description="点赞新视频后保存到本机；长按爱心始终可以手动缓存"><Toggle label="点赞后自动缓存" on={host.prefs.autoCacheLiked} onChange={autoCacheLiked=>host.setPrefs({autoCacheLiked})}/></Setting>
         <Setting icon={<IRefresh size={16}/>} title="启动时自动检查插件更新" description="同一地址的自动检查至少间隔 24 小时"><Toggle label="启动时自动检查插件更新" on={host.updates.policy.checkOnStartup} disabled={clearing} onChange={checkOnStartup=>void updatePolicy({checkOnStartup})}/></Setting>
         <Setting icon={<IGrid size={16}/>} title="自动安装插件更新" description="在当前播放结束后安装更高版本"><Toggle label="自动安装插件更新" on={host.updates.policy.autoInstall} disabled={clearing} onChange={autoInstall=>void updatePolicy({autoInstall})}/></Setting>
-        <Setting icon={<ILockF size={16}/>} title="成人模式" description="首页只推荐标记为成人的片源；搜索仍可查找其他内容"><Toggle label="成人模式" on={host.prefs.homeAdultOnly} onChange={homeAdultOnly=>host.setPrefs({homeAdultOnly})}/></Setting>
-        <Setting icon={<ILockF size={16}/>} title="显示成人内容" description="未开启成人模式时，允许使用标记为成人的片源"><Toggle label="显示成人内容" on={host.prefs.mature} onChange={mature=>host.setPrefs({mature})}/></Setting>
+        {!host.privacyGreen&&<>
+          <Setting icon={<ILockF size={16}/>} title="显示成人内容" description="允许使用标记为成人的片源"><Toggle label="显示成人内容" on={host.prefs.mature} onChange={mature=>host.setPrefs({mature})}/></Setting>
+          <Setting icon={<ILockF size={16}/>} title="首页只显示成人内容" description="仅改变首页推荐，其他页面不受影响"><Toggle label="首页只显示成人内容" on={host.prefs.homeAdultOnly} onChange={homeAdultOnly=>host.setPrefs({homeAdultOnly})}/></Setting>
+          {app.platform==="ios"&&host.prefs.mature&&host.prefs.homeAdultOnly&&<Setting icon={<ILockF size={16}/>} title="三连点首页按钮切换绿色／成人模式" description="每次离开 App 自动回到绿色模式，任务切换器中隐藏画面。此功能不是密码锁。"><Toggle label="三连点首页按钮切换模式" on={host.privacyGuard} onChange={host.setPrivacyOption}/></Setting>}
+        </>}
       </Section>
       </div><div className="refined-settings-column"><Section title="本地数据"><Setting icon={<IHeart size={16}/>} title="我的片库" description={`${host.library.filter(e=>e.tracking).length} 部追更 · ${host.likedEpisodes.length} 集点赞 · ${host.library.filter(e=>e.lastProgress).length} 条观看记录`}/>
         <details className="px-3.5 py-3 hpp-resolver-preferences" aria-label="解析器站点偏好"><summary className="text-[12.5px] cursor-pointer">解析器站点偏好</summary><div className="mt-3 text-xs text-mut">

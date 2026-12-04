@@ -139,6 +139,7 @@ void HGInstallMigrationCamera(WKWebView *web);
 void HGInstallCachedPhotoExport(WKWebView *web);
 
 static char HGVolumeObserverContext;
+static NSString * const HGPrivacyShieldPreference = @"HGhubPrivacyShieldEnabled";
 
 @interface HGNativeChrome : NSObject <WKScriptMessageHandler>
 @property(nonatomic, weak) WKWebView *web;
@@ -147,11 +148,198 @@ static char HGVolumeObserverContext;
 @property(nonatomic,strong) AVAudioSession *audioSession;
 @property(nonatomic,strong) NSTimer *statusTimer;
 @property(nonatomic,strong) NSNumber *lastStatusClearance;
+@property(nonatomic,strong) id<CHHapticPatternPlayer> keyTickPlayer;
 @property(nonatomic,strong) CHHapticEngine *hapticEngine;
 @property(nonatomic,strong) id<CHHapticPatternPlayer> heldHaptic;
+@property(nonatomic) BOOL privacyShieldEnabled;
+@property(nonatomic) BOOL privacyMediaSuspended;
+@property(nonatomic) BOOL privacyPictureInPicture;
+@property(nonatomic) BOOL privacyHeldPicture;
+@property(nonatomic) BOOL privacyReturnStarted;
+@property(nonatomic) NSUInteger privacyPictureRevision;
+@property(nonatomic) NSUInteger privacyEpoch;
+@property(nonatomic) NSUInteger privacyRevealEpoch;
+@property(nonatomic,strong) NSMapTable<UIWindow *, UIView *> *privacyCovers;
 @end
 
 @implementation HGNativeChrome
+- (BOOL)privacyForeground {
+  UIWindow *window = self.window;
+  if (!window) return NO;
+  UIWindowScene *scene = window.windowScene;
+  return scene ? scene.activationState == UISceneActivationStateForegroundActive
+               : UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+}
+- (void)removePrivacyCovers {
+  for (UIView *cover in self.privacyCovers.objectEnumerator) [cover removeFromSuperview];
+  [self.privacyCovers removeAllObjects];
+  if (self.privacyMediaSuspended) {
+    self.privacyMediaSuspended = NO;
+    if (@available(iOS 15.0, *)) [self.web setAllMediaPlaybackSuspended:NO completionHandler:nil];
+  }
+}
+- (BOOL)privacyOutside {
+  UIWindowScene *scene = self.window.windowScene;
+  return scene ? scene.activationState == UISceneActivationStateBackground
+               : UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+}
+- (void)suspendPrivateMedia {
+  if (@available(iOS 15.0, *)) {
+    WKWebView *web = self.web;
+    if (web && !self.privacyMediaSuspended) {
+      self.privacyMediaSuspended = YES;
+      [web setAllMediaPlaybackSuspended:YES completionHandler:nil];
+      [web closeAllMediaPresentationsWithCompletionHandler:nil];
+    }
+  }
+}
+- (void)coverForPrivacy {
+  if (!self.privacyShieldEnabled) return;
+  BOOL departure = !self.privacyCovers.count || self.privacyReturnStarted;
+  if (departure) {
+    ++self.privacyEpoch;
+    self.privacyReturnStarted = NO;
+    self.privacyHeldPicture = self.privacyPictureInPicture;
+  }
+  UIWindow *window = self.window;
+  if (!window) return;
+  // An opaque application-window view is included in the switcher snapshot,
+  // including over native controls and sheets presented over the WebView.
+  NSArray<UIWindow *> *sceneWindows = window.windowScene.windows ?: @[window];
+  for (UIWindow *candidate in sceneWindows) {
+    if (candidate.hidden && candidate != window) continue;
+    UIView *cover = [self.privacyCovers objectForKey:candidate];
+    if (!cover) {
+      cover = [[UIView alloc] initWithFrame:candidate.bounds];
+      cover.backgroundColor = UIColor.blackColor;
+      cover.opaque = YES;
+      cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+      cover.accessibilityViewIsModal = YES;
+      cover.layer.zPosition = 10000;
+      [candidate addSubview:cover];
+      [self.privacyCovers setObject:cover forKey:candidate];
+    }
+    [candidate bringSubviewToFront:cover];
+  }
+  WKWebView *web = self.web;
+  if (!departure || ![web.URL.host isEqualToString:@"localhost"]) return;
+  NSUInteger epoch = self.privacyEpoch;
+  NSUInteger pictureRevision = self.privacyPictureRevision;
+  __weak HGNativeChrome *weakSelf = self;
+  [web callAsyncJavaScript:
+    @"const detail={phase:'background',generation};"
+    "const handled=!window.dispatchEvent(new CustomEvent('hghub-privacy-lock',{detail,cancelable:true}));"
+    "return handled ? detail.hold ?? null : null;"
+    arguments:@{@"generation": @(epoch)} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+    completionHandler:^(id result, NSError *error) {
+      HGNativeChrome *chrome = weakSelf;
+      if (!chrome || error || ![result isKindOfClass:NSNumber.class] ||
+          epoch != chrome.privacyEpoch || chrome.privacyReturnStarted || [chrome privacyForeground]) return;
+      // A newer presentation event supersedes this asynchronous DOM sample.
+      if (pictureRevision == chrome.privacyPictureRevision) chrome.privacyHeldPicture = [result boolValue];
+      if (!chrome.privacyHeldPicture) [chrome resetCoveredPrivacy];
+    }];
+}
+- (void)resetCoveredPrivacy {
+  self.privacyHeldPicture = NO;
+  if ([self.web.URL.host isEqualToString:@"localhost"]) {
+    [self.web callAsyncJavaScript:
+      @"window.dispatchEvent(new CustomEvent('hghub-privacy-lock',{detail:{phase:'close',generation},cancelable:true}))"
+      arguments:@{@"generation": @(self.privacyEpoch)} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+      completionHandler:nil];
+  }
+  [self suspendPrivateMedia];
+}
+- (void)updatePrivacyPictureInPicture:(BOOL)active {
+  if (self.privacyPictureInPicture == active) return;
+  self.privacyPictureInPicture = active;
+  ++self.privacyPictureRevision;
+  if (!self.privacyShieldEnabled || !self.privacyCovers.count || self.privacyReturnStarted) return;
+  if (active) {
+    if (!self.privacyMediaSuspended) self.privacyHeldPicture = YES;
+  } else if (self.privacyHeldPicture && [self privacyOutside]) {
+    // An in-background close ends this exception; a return may leave PiP
+    // before did-activate, but will-enter-foreground has already begun.
+    [self resetCoveredPrivacy];
+  }
+}
+- (void)revealGreenScreenForEpoch:(NSUInteger)epoch retries:(NSUInteger)retries {
+  if (epoch != self.privacyEpoch || epoch == self.privacyRevealEpoch ||
+      !self.privacyShieldEnabled || !self.privacyCovers.count || ![self privacyForeground]) return;
+  WKWebView *web = self.web;
+  __weak HGNativeChrome *weakSelf = self;
+  void (^retry)(void) = ^{
+    if (!retries) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 220 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+      [weakSelf revealGreenScreenForEpoch:epoch retries:retries - 1];
+    });
+  };
+  if (![web.URL.host isEqualToString:@"localhost"]) { retry(); return; }
+  self.privacyRevealEpoch = epoch;
+  // WebKit might have been suspended when the first event was sent. Dispatch
+  // again while covered and wait for JS to commit, acknowledge and render.
+  [web callAsyncJavaScript:
+    @"const event=new CustomEvent('hghub-privacy-lock',{detail:{phase:'foreground',preserve,generation},cancelable:true});"
+    "if(window.dispatchEvent(event))return false;"
+    "return await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))));"
+    arguments:@{@"generation": @(epoch), @"preserve": @(self.privacyHeldPicture)} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+    completionHandler:^(id result, NSError *error) {
+      HGNativeChrome *chrome = weakSelf;
+      if (!chrome) return;
+      if (chrome.privacyRevealEpoch == epoch) chrome.privacyRevealEpoch = 0;
+      if (epoch != chrome.privacyEpoch || ![chrome privacyForeground]) return;
+      if (error || ![result isEqual:@YES]) { retry(); return; }
+      [chrome removePrivacyCovers];
+    }];
+}
+- (void)privacyWillDeactivate:(NSNotification *)notification {
+  if (notification.object != self.window.windowScene) return;
+  [self coverForPrivacy];
+}
+- (void)privacyWillEnterForeground:(NSNotification *)notification {
+  if (notification.object == self.window.windowScene) self.privacyReturnStarted = YES;
+}
+- (void)privacyDidActivate:(NSNotification *)notification {
+  if (notification.object != self.window.windowScene) return;
+  self.privacyReturnStarted = YES;
+  [self revealGreenScreenForEpoch:self.privacyEpoch retries:5];
+}
+- (void)privacyLegacyWillResign:(__unused NSNotification *)notification {
+  if (!self.window.windowScene) [self coverForPrivacy];
+}
+- (void)privacyLegacyWillEnterForeground:(__unused NSNotification *)notification {
+  if (!self.window.windowScene) self.privacyReturnStarted = YES;
+}
+- (void)privacyLegacyDidActivate:(__unused NSNotification *)notification {
+  if (self.window.windowScene) return;
+  self.privacyReturnStarted = YES;
+  [self revealGreenScreenForEpoch:self.privacyEpoch retries:5];
+}
+- (void)watchPrivacyLifecycle {
+  self.privacyCovers = [NSMapTable weakToStrongObjectsMapTable];
+  self.privacyShieldEnabled = [NSUserDefaults.standardUserDefaults boolForKey:HGPrivacyShieldPreference];
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  [center addObserver:self selector:@selector(privacyWillDeactivate:) name:UISceneWillDeactivateNotification object:nil];
+  [center addObserver:self selector:@selector(privacyWillDeactivate:) name:UISceneDidEnterBackgroundNotification object:nil];
+  [center addObserver:self selector:@selector(privacyWillEnterForeground:) name:UISceneWillEnterForegroundNotification object:nil];
+  [center addObserver:self selector:@selector(privacyDidActivate:) name:UISceneDidActivateNotification object:nil];
+  [center addObserver:self selector:@selector(privacyLegacyWillResign:) name:UIApplicationWillResignActiveNotification object:nil];
+  [center addObserver:self selector:@selector(privacyLegacyWillResign:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+  [center addObserver:self selector:@selector(privacyLegacyWillEnterForeground:) name:UIApplicationWillEnterForegroundNotification object:nil];
+  [center addObserver:self selector:@selector(privacyLegacyDidActivate:) name:UIApplicationDidBecomeActiveNotification object:nil];
+  if (![self privacyForeground]) [self coverForPrivacy];
+}
+- (void)configurePrivacyShield:(BOOL)enabled {
+  self.privacyShieldEnabled = enabled;
+  [NSUserDefaults.standardUserDefaults setBool:enabled forKey:HGPrivacyShieldPreference];
+  if (enabled) {
+    if ([self privacyForeground]) [self revealGreenScreenForEpoch:self.privacyEpoch retries:5];
+    else [self coverForPrivacy];
+  } else {
+    ++self.privacyEpoch;
+    if (self.privacyCovers.count) [self removePrivacyCovers];
+  }
+}
 - (void)watchSystemVolume {
   self.audioSession = AVAudioSession.sharedInstance;
   [self.audioSession addObserver:self forKeyPath:@"outputVolume"
@@ -204,6 +392,7 @@ static char HGVolumeObserverContext;
   [NSRunLoop.mainRunLoop addTimer:self.statusTimer forMode:NSRunLoopCommonModes];
 }
 - (void)dealloc {
+  [NSNotificationCenter.defaultCenter removeObserver:self];
   [self.statusTimer invalidate];
   [self.audioSession removeObserver:self forKeyPath:@"outputVolume" context:&HGVolumeObserverContext];
 }
@@ -233,18 +422,43 @@ static char HGVolumeObserverContext;
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
     return;
   }
-  if (![action isEqualToString:@"hold"] || !CHHapticEngine.capabilitiesForHardware.supportsHaptics) return;
-  [self.heldHaptic stopAtTime:CHHapticTimeImmediate error:NULL];
+  if ([action isEqualToString:@"sharp"]) {
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleRigid] impactOccurredWithIntensity:0.65];
+    return;
+  }
+  BOOL keyTick=[action isEqualToString:@"keyTick"];
+  if ((!keyTick && ![action isEqualToString:@"hold"]) || !CHHapticEngine.capabilitiesForHardware.supportsHaptics) return;
   if (!self.hapticEngine) {
     self.hapticEngine=[[CHHapticEngine alloc] initAndReturnError:NULL];
     self.hapticEngine.playsHapticsOnly=YES;
     self.hapticEngine.autoShutdownEnabled=YES;
   }
   if (![self.hapticEngine startAndReturnError:NULL]) return;
-  CHHapticEventParameter *intensity=[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:.55];
-  CHHapticEventParameter *sharpness=[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:.26];
-  CHHapticEvent *event=[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[intensity,sharpness] relativeTime:0 duration:.44];
-  CHHapticPattern *pattern=[[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:NULL];
+  if (keyTick) {
+    if (!self.keyTickPlayer) {
+      CHHapticEventParameter *intensity=[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:.55];
+      CHHapticEventParameter *sharpness=[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:1];
+      CHHapticEvent *tick=[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient parameters:@[intensity,sharpness] relativeTime:0];
+      CHHapticPattern *pattern=[[CHHapticPattern alloc] initWithEvents:@[tick] parameters:@[] error:NULL];
+      if (pattern) self.keyTickPlayer=[self.hapticEngine createPlayerWithPattern:pattern error:NULL];
+    }
+    if (![self.keyTickPlayer startAtTime:CHHapticTimeImmediate error:NULL]) {
+      self.keyTickPlayer=nil;
+      [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleRigid] impactOccurredWithIntensity:.4];
+    }
+    return;
+  }
+  [self.heldHaptic stopAtTime:CHHapticTimeImmediate error:NULL];
+  // Cache long press: discrete pulses close in as the gesture completes, never a sustained buzz.
+  const NSTimeInterval beats[] = {0, .100, .186, .257, .318};
+  const float strengths[] = {.24, .31, .40, .52, .62};
+  NSMutableArray<CHHapticEvent *> *events = [NSMutableArray arrayWithCapacity:5];
+  for (NSUInteger i=0; i<5; i++) {
+    CHHapticEventParameter *intensity=[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:strengths[i]];
+    CHHapticEventParameter *sharpness=[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:(.54 + .06*i)];
+    [events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient parameters:@[intensity,sharpness] relativeTime:beats[i]]];
+  }
+  CHHapticPattern *pattern=[[CHHapticPattern alloc] initWithEvents:events parameters:@[] error:NULL];
   if (!pattern) return;
   self.heldHaptic=[self.hapticEngine createPlayerWithPattern:pattern error:NULL];
   [self.heldHaptic startAtTime:CHHapticTimeImmediate error:NULL];
@@ -257,8 +471,18 @@ static char HGVolumeObserverContext;
   if (!message.frameInfo.isMainFrame || message.webView != self.web ||
       ![message.frameInfo.securityOrigin.host isEqualToString:@"localhost"] ||
       ![message.body isKindOfClass:NSDictionary.class]) return;
+  NSDictionary *body = message.body;
+  id privacyShield = body[@"privacyShield"];
+  if ([privacyShield isKindOfClass:NSNumber.class]) {
+    [self configurePrivacyShield:[privacyShield boolValue]];
+    return;
+  }
+  if ([message.name isEqualToString:@"hghubPrivacy"]) {
+    id picture = body[@"privacyPictureInPicture"];
+    if ([picture isKindOfClass:NSNumber.class]) [self updatePrivacyPictureInPicture:[picture boolValue]];
+    return;
+  }
   if (@available(iOS 26.0, *)) {
-    NSDictionary *body = message.body;
     if ([body[@"haptic"] isKindOfClass:NSString.class]) { [self playHaptic:body[@"haptic"]]; return; }
     if ([body[@"watchPlaybackVolume"] isEqual:@YES]) {
       if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive && self.window.isKeyWindow) {
@@ -376,15 +600,23 @@ static void HGAttachToWindow(UIWindow *window, NSInteger retries) {
     HGInstallMigrationCamera(web);
     HGInstallCachedPhotoExport(web);
   }
+  static char attachment;
+  if (objc_getAssociatedObject(web, &attachment)) return;
+  HGNativeChrome *chrome = [HGNativeChrome new];
+  chrome.web = web;
+  chrome.window = window;
+  chrome.overlays = [NSMutableArray array];
+  objc_setAssociatedObject(web, &attachment, chrome, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  // The active system PiP window is allowed to keep playing while the scene is inactive.
+  NSError *audioCategoryError = nil;
+  if (![AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback
+      mode:AVAudioSessionModeMoviePlayback options:AVAudioSessionCategoryOptionMixWithOthers error:&audioCategoryError])
+    NSLog(@"HGNativeChrome: playback audio category: %@", audioCategoryError.localizedDescription);
+  [chrome watchPrivacyLifecycle];
+  [web.configuration.userContentController addScriptMessageHandler:chrome name:@"hghubPrivacy"];
+  [web evaluateJavaScript:@"window.dispatchEvent(new Event('hghub-privacy-ready'))" completionHandler:nil];
   if (@available(iOS 26.0, *)) {
-    static char attachment;
-    if (objc_getAssociatedObject(web, &attachment)) return;
-    HGNativeChrome *chrome = [HGNativeChrome new];
-    chrome.web = web;
-    chrome.window = window;
-    chrome.overlays = [NSMutableArray array];
     [chrome watchSystemVolume];
-    objc_setAssociatedObject(web, &attachment, chrome, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [web.configuration.userContentController addScriptMessageHandler:chrome name:@"hghubNativeGlass"];
     if (@available(iOS 27.1, *)) {
       __weak UIViewController *weakRoot = root;
@@ -416,7 +648,6 @@ static void HGAttachToWindow(UIWindow *window, NSInteger retries) {
       [root.view addInteraction:hinge];
       [chrome startTrackingDuoStatus];
     }
-
     [web evaluateJavaScript:@"window.dispatchEvent(new Event('hghub-native-glass-ready'))" completionHandler:nil];
   }
 }

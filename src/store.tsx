@@ -3,13 +3,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { platform } from "./environment";
 import type { CachedSeriesPlayback } from "./plugins/cachedEpisodeRows";
 import { rememberHomeResume, type HomeResume } from "./plugins/homeWatchState";
+import type {PrivacyVisit} from "./privacyPlayback";
 import type { SourceStart } from "./plugins/sourceMatching";
 export type Tab = "home" | "category" | "search" | "profile";
 export type Theme = "dark" | "light";
-export const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+export const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const playbackRateKey = "hpp.playbackRate";
 export type PageInput = { kind:"cached"; entry:CachedSeriesPlayback } | { kind: "plugins"; focusId?: string } | { kind: "settings" } | { kind: "media"; pluginId: string; mediaId: string; start?: SourceStart } | { kind: "categorySection"; pluginId: string; categoryId: string; title: string } | { kind: "section"; pluginId: string; sectionId: string; title?: string } | { kind: "live"; pluginId: string } | { kind: "articles"; pluginId: string } | { kind: "article"; pluginId: string; articleId: string } | { kind: "feed"; pluginId: string } | { kind: "recommendations"; pluginId: string };
 export type Page = PageInput & { key: string };
+export type AppViewSnapshot={tab:Tab;stack:Page[];fs:boolean;clean:boolean;locked:boolean;home?:HomeResume};
 function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } }
 function useApplication() {
   const [theme, setTheme] = useState<Theme>(() => read<string>("hpp.theme", "dark") === "light" ? "light" : "dark");
@@ -28,6 +30,8 @@ function useApplication() {
     try { localStorage.setItem(playbackRateKey, JSON.stringify(value)); }
     catch { setError("无法保存播放速度"); }
   }, []);
+  const lastHoldRate = useRef(2);
+  const privacyPlayback=useRef<(()=>PrivacyVisit|undefined)|null>(null);
   const homeHandoff = useRef<{ forced:boolean; fs:boolean; clean:boolean; locked:boolean } | null>(null);
   const [homeAdvance,setHomeAdvance] = useState(0);
   const [homeReturn,setHomeReturn] = useState<{serial:number;resume:HomeResume}|null>(null);
@@ -61,7 +65,13 @@ function useApplication() {
   const push = useCallback((p: PageInput) => setStack(old => [...old, { ...p, key: crypto.randomUUID() }]), []);
   const replace = useCallback((p: PageInput) => setStack(old => [...old.slice(0, -1), { ...p, key: crypto.randomUUID() }]), []);
   const pop = useCallback(() => setStack(old => old.slice(0, -1)), []);
-  return { playerLocked,setPlayerLocked,homeHandoff, homeAdvance, homeReturn, returnToHomeVideo, homeCompletedSeries, returnToHomeRecommendations, watching, setWatching, platform, theme, setTheme, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, playbackRate, setPlaybackRate, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, error };
+  const captureView=():AppViewSnapshot=>({tab,stack,fs,clean,locked:playerLocked});
+  const restoreView=(view:AppViewSnapshot)=>{
+    setTabRaw(view.tab);setStack(view.stack);setFs(view.fs);setClean(view.clean);setPlayerLocked(view.locked);
+    setWatching(false);setHomeAdvance(0);homeHandoff.current=null;homeCompletedSeries.current=null;
+    setHomeReturn(old=>view.home?{serial:(old?.serial??0)+1,resume:view.home}:null);
+  };
+  return {lastHoldRate,privacyPlayback,captureView,restoreView,playerLocked,setPlayerLocked,homeHandoff, homeAdvance, homeReturn, returnToHomeVideo, homeCompletedSeries, returnToHomeRecommendations, watching, setWatching, platform, theme, setTheme, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, playbackRate, setPlaybackRate, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, error };
 }
 const Context = createContext<ReturnType<typeof useApplication>>(null!);
 export const useStore = () => useContext(Context);

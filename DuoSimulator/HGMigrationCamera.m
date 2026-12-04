@@ -3,6 +3,7 @@
 #import <CoreImage/CoreImage.h>
 #import <AVFoundation/AVFoundation.h>
 #import <PhotosUI/PhotosUI.h>
+#import <Photos/Photos.h>
 #import <Vision/Vision.h>
 #import <ImageIO/ImageIO.h>
 
@@ -101,9 +102,24 @@ static void HGEmitMigration(WKWebView *web, NSString *name, NSDictionary *detail
     NSData *data=UIImagePNGRepresentation([UIImage imageWithCGImage:image]);CGImageRelease(image);if(!data)return;
     NSString *url=[@"data:image/png;base64," stringByAppendingString:[data base64EncodedStringWithOptions:0]];
     HGEmitMigration(self.web,@"hghub-migration-qr",@{@"id":key,@"url":url});
+  } else if([action isEqualToString:@"save-qr"]) {
+    NSString *png=body[@"png"], *prefix=@"data:image/png;base64,";
+    if(![png isKindOfClass:NSString.class]||png.length>800000||![png hasPrefix:prefix])return;
+    NSData *data=[[NSData alloc]initWithBase64EncodedString:[png substringFromIndex:prefix.length] options:0];
+    if(!data.length||data.length>600000||![UIImage imageWithData:data])return;
+    [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+      PHAssetCreationRequest *asset=[PHAssetCreationRequest creationRequestForAsset];
+      PHAssetResourceCreationOptions *options=[PHAssetResourceCreationOptions new];
+      options.originalFilename=@"HGhub-Migration.png";
+      [asset addResourceWithType:PHAssetResourceTypePhoto data:data options:options];
+    } completionHandler:^(BOOL ok,__unused NSError *error){
+      dispatch_async(dispatch_get_main_queue(),^{
+        HGEmitMigration(self.web,@"hghub-migration-save",ok?@{@"ok":@YES}:@{@"error":@"无法存入相册。请检查照片权限，或截图保存。"});
+      });
+    }];
   } else if([action isEqualToString:@"backup"]) {
     NSString *text=body[@"text"];
-    if(![text isKindOfClass:NSString.class]||text.length>90000||![text hasPrefix:@"HGPLUS2."])return;
+    if(![text isKindOfClass:NSString.class]||text.length>4*1024*1024||(![text hasPrefix:@"HGPLUS-BACKUP1."]&&![text hasPrefix:@"HGPLUS2."]))return;
     UIViewController *presenter=[self migrationPresenter];
     if(!presenter){[self emitError:@"暂时无法保存备份文件，请重试。"];return;}
     NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];

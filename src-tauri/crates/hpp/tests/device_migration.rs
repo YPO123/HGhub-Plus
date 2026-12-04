@@ -61,3 +61,29 @@ async fn migration_can_merge_without_exporting_tokens_or_overwriting_existing_ac
     assert_eq!(progress["positionSec"].as_f64(),Some(35.0));
     assert_eq!(ipc(&n,"migration.subscriptions.import",json!({"subscriptions":[{"location":"https://example.net/feed.json"},{"location":"https://example.net/feed.json?token=ignored"}]})).await,1);
 }
+
+#[tokio::test]
+async fn migration_keeps_individual_episodes_and_restores_latest_progress_in_a_fresh_library() {
+    let source = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let m = Arc::new(PluginManager::with_mode(source.path().into(), Some(false)).unwrap());
+    let n = Arc::new(PluginManager::with_mode(target.path().into(), Some(false)).unwrap());
+    let items = vec![json!({"pluginId":"fixture.source","item":{"id":"work","title":"Work"},"favorite":true,"tracking":true,"latestLabel":"第 30 集"})];
+    let rows = (0..44_000).map(|i|json!({"pluginId":"fixture.source","mediaId":"work","episodeId":format!("ep-{i}"),
+        "playlistId":if i%2==0{"one"}else{"two"}, "positionSec":i,"at":10000+i,"watched":i%10==0})).collect::<Vec<_>>();
+    ipc(&m,"library.migration.import",json!({"items":items,"history":rows})).await;
+    let outgoing=ipc(&m,"library.migration.export",json!({})).await;
+    assert_eq!(outgoing["history"].as_array().unwrap().len(),44_000);
+    ipc(&n,"library.migration.import",json!({"items":outgoing["library"],"history":outgoing["history"]})).await;
+    let incoming=ipc(&n,"library.migration.export",json!({})).await;
+    assert_eq!(incoming,outgoing);
+    let direct=ipc(&n,"library.progress.get",json!({"pluginId":"fixture.source","mediaId":"work","playlistId":"one","episodeId":"ep-10"})).await;
+    assert_eq!(direct["positionSec"].as_f64(),Some(10.));
+    assert_eq!(direct["watched"],true);
+    assert_eq!(incoming["library"][0]["lastProgress"]["episodeId"],"ep-43999");
+    assert_eq!(incoming["library"][0]["tracking"],true);
+    assert_eq!(incoming["library"][0]["latestLabel"],"第 30 集");
+    let malicious=json!({"items":[],"history":[{"pluginId":"fixture.source","mediaId":"missing","episodeId":"ep","positionSec":5,"at":1}]});
+    assert!(dispatch(&n,"library.migration.import".into(),malicious).await.is_err());
+    assert_eq!(ipc(&n,"library.migration.export",json!({})).await,incoming);
+}

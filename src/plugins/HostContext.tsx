@@ -6,6 +6,7 @@ import { readLibraryPoster, usePosterWarmup } from "./libraryPoster";
 import {MEDIA_CACHE_CHANGED,type CachedMedia} from "./mediaCache";
 import { withRequestDeadline } from "./requestDeadline";
 import { clearMetadataCache } from './metadataCache';
+import {privacyEnabled,visibleContentPreferences} from "../privacyMode";
 import { emptyUpdateState, pendingUpdates, tickPluginUpdates, type UpdateState } from "./updateClient";
 
 export interface LocalProgress { pluginId: string; mediaId: string; playlistId?: string; episodeId: string; episodeNumber?: number; positionSec: number; durationSec?: number; completed?: boolean; at: number }
@@ -22,20 +23,22 @@ function readLikedEpisodes(): LikedEpisode[] {
     return Array.isArray(saved) ? saved.filter(e => e && typeof e.episodeId === "string" && typeof e.mediaId === "string" && typeof e.pluginId === "string") : [];
   } catch { return []; }
 }
-export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; categorySorts: Record<string,string>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; homeAdultOnly:boolean; playbackFallback: boolean; autoNext: boolean; homeAutoPlay: boolean; autoCacheLiked: boolean; duoOuterBlur:boolean; duoOuterForceFill:boolean }
-const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, categorySorts: {}, searchMode: "all", searchIds: [], mature: false, homeAdultOnly:false, playbackFallback: true, autoNext: true, homeAutoPlay: true, autoCacheLiked:false, duoOuterBlur:true, duoOuterForceFill:true };
+export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; categorySorts: Record<string,string>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; homeAdultOnly:boolean; privacyTriplet:boolean; playbackFallback: boolean; autoNext: boolean; homeAutoPlay: boolean; autoCacheLiked: boolean; duoOuterBlur:boolean; duoOuterForceFill:boolean }
+const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, categorySorts: {}, searchMode: "all", searchIds: [], mature: false, homeAdultOnly:false, privacyTriplet:false, playbackFallback: true, autoNext: true, homeAutoPlay: true, autoCacheLiked:false, duoOuterBlur:true, duoOuterForceFill:true };
 export function readPreferences(): Preferences {
   try {
     const raw = JSON.parse(localStorage.getItem("hpp.preferences") || "{}"), p = { ...defaults };
     for (const key of ["homeMode", "searchMode"] as const) if (["all", "single", "multiple"].includes(raw[key])) p[key] = raw[key];
     for (const key of ["homeIds", "searchIds", "order", "hiddenHomeIds", "hiddenSections"] as const) if (Array.isArray(raw[key])) p[key] = [...new Set<string>(raw[key].filter((v: unknown) => typeof v === "string"))];
     if (raw.sectionOrder && typeof raw.sectionOrder === "object" && !Array.isArray(raw.sectionOrder)) p.sectionOrder = Object.fromEntries(Object.entries(raw.sectionOrder).filter(([,v]) => Array.isArray(v)).map(([id,v]) => [id, [...new Set((v as unknown[]).filter((id): id is string => typeof id === "string"))]]));
-    p.mature = raw.mature === true; p.homeAdultOnly=raw.homeAdultOnly===true; p.playbackFallback = raw.playbackFallback !== false; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; p.autoCacheLiked=raw.autoCacheLiked===true; p.duoOuterBlur=raw.duoOuterBlur!==false; p.duoOuterForceFill=raw.duoOuterForceFill!==false; return p;
+    if (raw.categorySorts && typeof raw.categorySorts === "object" && !Array.isArray(raw.categorySorts)) p.categorySorts=Object.fromEntries(Object.entries(raw.categorySorts).filter((entry):entry is [string,string]=>typeof entry[1]==="string"));
+    p.mature = raw.mature === true; p.homeAdultOnly=raw.homeAdultOnly===true; p.privacyTriplet=raw.privacyTriplet===true&&p.mature&&p.homeAdultOnly; p.playbackFallback = raw.playbackFallback !== false; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; p.autoCacheLiked=raw.autoCacheLiked===true; p.duoOuterBlur=raw.duoOuterBlur!==false; p.duoOuterForceFill=raw.duoOuterForceFill!==false; return p;
   } catch { return defaults; }
 }
 const Ctx = createContext<{
   plugins: InstalledPlugin[]; sources: InstalledPlugin[]; library: LibraryEntry[]; error: string; sourcesError: string; ready: boolean; libraryReady: boolean;
   reload: () => Promise<void>; refreshLibrary: () => Promise<void>; prefs: Preferences; setPrefs: (p: Partial<Preferences>) => void;
+  privacyGuard:boolean; privacyGreen:boolean; setPrivacyUnlocked:(value:boolean)=>void; setPrivacyOption:(value:boolean)=>void;
   put: (pluginId: string, item: MediaItem, changes?: { favorite?: boolean; tracking?: boolean; latestLabel?: string }) => Promise<void>;
   likedEpisodes: LikedEpisode[];
   mergeMigrationLikes: (items:LikedEpisode[])=>void;
@@ -90,9 +93,20 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("hpp.playback.idle", idle);
     return () => { live = false; clearInterval(timer); window.removeEventListener("hpp.playback.idle", idle); };
   }, [updates.policy.autoInstall, updates.items.map(i => `${i.id}:${i.status}:${i.version}`).join("|")]);
-  const [prefs, setPreferences] = useState<Preferences>(readPreferences);
-  const setPrefs = useCallback((p: Partial<Preferences>) => setPreferences(old => ({ ...old, ...p })), []);
-  useEffect(() => { try { localStorage.setItem("hpp.preferences", JSON.stringify(prefs)); } catch { setError("无法保存显示偏好"); } }, [prefs]);
+  const [savedPrefs,setPreferences]=useState<Preferences>(readPreferences);
+  const [privacyUnlocked,setPrivacyUnlocked]=useState(false);
+  const privacyGuard=privacyEnabled(savedPrefs),privacyGreen=privacyGuard&&!privacyUnlocked;
+  const prefs=useMemo(()=>visibleContentPreferences(savedPrefs,privacyUnlocked),[savedPrefs,privacyUnlocked]);
+  const setPrefs=useCallback((p:Partial<Preferences>)=>setPreferences(old=>{
+    const next={...old,...p};
+    if(!next.mature||!next.homeAdultOnly)next.privacyTriplet=false;
+    return next;
+  }),[]);
+  const setPrivacyOption=useCallback((value:boolean)=>{
+    setPrivacyUnlocked(value);
+    setPrefs({privacyTriplet:value});
+  },[setPrefs]);
+  useEffect(() => { try { localStorage.setItem("hpp.preferences", JSON.stringify(savedPrefs)); } catch { setError("无法保存显示偏好"); } }, [savedPrefs]);
   const refreshLibrary = useCallback(async () => { setLibrary(await pluginCommand<LibraryEntry[]>("library.list")); }, []);
   const reload = useCallback(async () => {
     const run=++sourceLoad.current;
@@ -159,5 +173,12 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
     const timer = window.setInterval(tick, 60_000);
     return () => { document.removeEventListener("visibilitychange", tick); window.clearInterval(timer); };
   }, [checkTracking]);
-  return <Ctx.Provider value={{ plugins, sources, library, error: sourcesError || error, sourcesError, ready, libraryReady, reload, refreshLibrary, prefs, setPrefs, put, likedEpisodes, mergeMigrationLikes, toggleEpisodeLike, checkTracking, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates }}>{children}</Ctx.Provider>;
+  // While locked, don't let management, history or toasts reveal a source
+  // that is adult-marked or can't yet be classified.
+  const greenIds=new Set(privacyGreen?plugins.filter(plugin=>!plugin.meta.mature).map(p=>p.meta.id):[]);
+  const visibleLibrary=privacyGreen?library.filter(row=>greenIds.has(row.pluginId)):library;
+  const visibleLikes=privacyGreen?likedEpisodes.filter(row=>greenIds.has(row.pluginId)):likedEpisodes;
+  const visiblePlugins=privacyGreen?plugins.filter(p=>greenIds.has(p.meta.id)):plugins;
+  const visibleAuth=privacyGreen&&authPrompt&&!greenIds.has(authPrompt.id)?null:authPrompt;
+  return <Ctx.Provider value={{ plugins:visiblePlugins, sources, library:visibleLibrary, error: sourcesError || error, sourcesError, ready, libraryReady, reload, refreshLibrary, prefs, setPrefs, privacyGuard,privacyGreen,setPrivacyUnlocked,setPrivacyOption,put, likedEpisodes:visibleLikes, mergeMigrationLikes, toggleEpisodeLike, checkTracking, authPrompt:visibleAuth, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates }}>{children}</Ctx.Provider>;
 }

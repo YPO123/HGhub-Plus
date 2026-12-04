@@ -102,3 +102,41 @@ assert.deepEqual(selectHomeSources([sourcePool[0]],{...saved,homeAdultOnly:true}
 assert.deepEqual(sourcePool.map(p=>p.meta.id),['regular','mature'],'home filtering does not alter shared search sources');
 assert.deepEqual(selectHomeSources(sourcePool,saved),[sourcePool[0]],'ordinary home selection survives the temporary mode');
 console.log('Home-only source mode leaves search sources and saved home preferences unchanged.');
+
+const popItems=[
+  {id:'a',title:'high',plays:2000},{id:'a',title:'low',plays:20},{id:'a',title:'unknown'},
+  {id:'b',title:'chart',chartRank:1},{id:'b',title:'normal',hot:9999999},
+];
+const popCounts={high:0,low:0,unknown:0,chart:0,normal:0};
+for(let i=0;i<8000;i++){
+  const start=state;
+  const plain=rankHomeRecommendations(popItems,x=>x.id,new Map(),[],random)[0];
+  state=start;
+  const pick=rankHomeRecommendations(popItems,x=>x.id,new Map(),[],random,new Map(),undefined,{popularityOf:x=>x})[0];
+  assert.equal(pick.id,plain.id,'popularity does not alter plugin choice');
+  popCounts[pick.title]++;
+}
+assert(popCounts.high>1.2*popCounts.low&&popCounts.high<1.65*popCounts.low,JSON.stringify(popCounts));
+assert(popCounts.unknown>0.8*popCounts.low,'missing counts do not penalize the card');
+assert(popCounts.chart>1.25*popCounts.normal && popCounts.normal>1000,'charts get a bounded boost; unranked videos still appear');
+const allMissing=popItems.filter(x=>x.id==='a').map(({id,title})=>({id,title}));
+const start=state;
+const neutralDraw=rankHomeRecommendations(allMissing,x=>x.id,new Map(),[],random);
+state=start;
+assert.deepEqual(rankHomeRecommendations(allMissing,x=>x.id,new Map(),[],random,new Map(),undefined,{popularityOf:()=>({})}),neutralDraw,'a source without popularity fields behaves exactly as before');
+console.log('Popularity: source-local counts, chart bias, exploration and missing data passed.',popCounts);
+
+const skipNow=1_000_000_000;
+feedback.recordHomeQuickSkip('s','w',false,skipNow);
+feedback.recordHomeQuickSkip('s','w',false,skipNow);
+const skim=feedback.homeQuickSkips(false,skipNow);
+assert.equal(skim.works.get(JSON.stringify(['s','w'])),.12);
+assert.equal(skim.source.get('s'),.015,'repeat rapid skips of one title do not stack');
+assert.equal(feedback.homeQuickSkips(true,skipNow).source.size,0,'mode history is independent');
+assert.equal(feedback.homeQuickSkips(false,skipNow+2*86_400_000).source.size,0,'quick skips expire');
+for(let i=0;i<12;i++)feedback.recordHomeQuickSkip('s','other'+i,false,skipNow);
+assert.equal(feedback.homeQuickSkips(false,skipNow).source.get('s'),.08,'source effect remains mild');
+const similar=[{id:'s',episode:'w'},{id:'s',episode:'untouched'}];
+let skippedFirst=0;
+for(let i=0;i<12000;i++)if(rankHomeRecommendations(similar,x=>x.id,new Map(),[],random,new Map(),undefined,{quickSkipWorkOf:x=>x.episode==='w'?.12:0})[0].episode==='w')skippedFirst++;
+assert(skippedFirst>5200 && skippedFirst<5950,`slightly demote but do not suppress: ${skippedFirst}`);

@@ -18,11 +18,11 @@ export function usePluginRequests() {
     generation.current++;
     for (const requestId of pending.current) void pluginCommand("cancel", { requestId }).catch(() => {});
   }, []);
-  const request = useCallback(async <T,>(action: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> => {
+  const request = useCallback(async <T,>(action: string, params: Record<string, unknown> = {}, timeoutMs?: number, options?: { notifyAuth?: boolean }): Promise<T> => {
     if (!mounted.current) throw { code: "CANCELLED", message: "页面已关闭" };
     const requestId = crypto.randomUUID(); pending.current.add(requestId);
     try {
-      const work = pluginCommand<T>(action, { ...params, requestId });
+      const work = pluginCommand<T>(action, { ...params, requestId }, options);
       const result = await (timeoutMs === undefined ? work : withRequestDeadline(work, timeoutMs, () => {
         void pluginCommand("cancel", { requestId }).catch(() => {});
       }));

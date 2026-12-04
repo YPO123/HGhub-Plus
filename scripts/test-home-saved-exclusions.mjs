@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+
+const source = await build({ entryPoints:['src/plugins/homeRecommendationExclusions.ts'], bundle:true, write:false, format:'esm' });
+const {homeSavedWorkKeys,isHomeSavedWorkExcluded} = await import('data:text/javascript;base64,' + Buffer.from(source.outputFiles[0].text).toString('base64'));
+const original = {id:'original',title:'迷雾之城'};
+const second = {id:'s2',title:'迷雾之城 第二季'};
+const newer = {id:'new',title:'新迷雾之城'};
+const similar = {id:'similar',title:'迷雾之城大冒险'};
+const saved = homeSavedWorkKeys([original,second,newer,similar].map((item,i)=>({pluginId:'sample',mediaId:item.id,favorite:i%2===0,tracking:i%2===1})));
+const anchor = {pluginId:'sample',item:original};
+assert.equal(isHomeSavedWorkExcluded(saved,'sample',original,anchor),true,'never recommend this exact saved work');
+assert.equal(isHomeSavedWorkExcluded(saved,'sample',second),true,'saved work without an anchor stays hidden');
+assert.equal(isHomeSavedWorkExcluded(saved,'sample',second,anchor),false,'season sibling is eligible');
+assert.equal(isHomeSavedWorkExcluded(saved,'sample',newer,anchor),false,'new-prefixed sequel is eligible');
+assert.equal(isHomeSavedWorkExcluded(saved,'sample',original,{pluginId:'sample',item:newer}),false,'new-prefixed link works both ways');
+assert.equal(isHomeSavedWorkExcluded(saved,'sample',second,{pluginId:'elsewhere',item:original}),true,'no cross-source exception');
+assert.equal(isHomeSavedWorkExcluded(saved,'sample',similar,anchor),true,'approximate matches do not bypass the filter');
+assert.equal(isHomeSavedWorkExcluded(saved,'elsewhere',original,anchor),false,'IDs are scoped by source');
+console.log('Home saved-work recommendation exclusions passed.');

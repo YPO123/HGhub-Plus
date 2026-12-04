@@ -21,7 +21,7 @@ export default function EpisodeLikeButton({liked,labels,onLike,onCache,onCacheSc
       if(onCacheScrub)e.currentTarget.setPointerCapture(e.pointerId);
       const timer=window.setTimeout(()=>{
         if(!press.current)return;
-        press.current.opened=true;setCharging(false);heldAt.current=performance.now();playerHaptic("stop");onCache();
+        press.current.opened=true;setCharging(false);heldAt.current=performance.now();playerHaptic("stop");playerHaptic("sharp");onCache();
       },520);
       press.current={x:e.clientX,y:e.clientY,timer,haptic,opened:false};
     }}
@@ -39,7 +39,7 @@ export default function EpisodeLikeButton({liked,labels,onLike,onCache,onCacheSc
     onPointerCancel={clear} onPointerLeave={()=>{if(!press.current?.opened)clear();}} onLostPointerCapture={clear}
     onContextMenu={e=>{if(onCache)e.preventDefault();}}
     onKeyDown={e=>{if(e.shiftKey && e.key==="Enter" && onCache){e.preventDefault();onCache();}}}
-    onClick={()=>{clear();if(performance.now()-heldAt.current<750){heldAt.current=-10000;return;}if(onLike){playerHaptic("tap");if(!liked)animation.pop();onLike();}}}>
+    onClick={()=>{clear();if(performance.now()-heldAt.current<750){heldAt.current=-10000;return;}if(onLike){playerHaptic("sharp");if(!liked)animation.pop();onLike();}}}>
     <span className="hg-cache-hold-icon hg-action-glyph"><span className={animation.burst?"hg-action-kick":undefined} key={animation.burst}><IHeartF size={28}/></span><ActionBurst pulse={animation.burst}/>{charging&&<span className="hg-cache-hold-ring" aria-hidden="true">{[0,1,2].map(i=><i key={i}/>)}</span>}</span>
     {labels&&<small>{liked?"已点赞":"点赞"}</small>}
   </button>;

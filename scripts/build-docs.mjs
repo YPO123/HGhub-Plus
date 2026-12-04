@@ -3,6 +3,8 @@ import {resolve,dirname,posix} from 'node:path';
 import MarkdownIt from 'markdown-it';
 import AdmZip from 'adm-zip';
 const root=resolve('.'),out=resolve('dist-docs');
+const {version:appVersion}=JSON.parse(await readFile('package.json','utf8'));
+const readMarkdown=async path=>(await readFile(path,'utf8')).replaceAll('[当前版本](../../package.json)',appVersion);
 const base=process.env.HGHUB_DOCS_BASE||'/HGhub/';
 if(!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base))throw Error('Invalid HGHUB_DOCS_BASE');
 const protocol=(await readdir('docs/plugin-protocol')).filter(n=>/^0[1-9]-.*\.md$/.test(n)||['README.md','IMPLEMENTATION.md'].includes(n)).sort();
@@ -13,7 +15,7 @@ const escape=text=>text.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const md=new MarkdownIt({html:false,linkify:true});
 const rendered=new Map();
 for(const source of sources){
- const text=await readFile(source,'utf8'),tokens=md.parse(text,{});
+ const text=await readMarkdown(source),tokens=md.parse(text,{});
  const walk=items=>{for(const token of items){if(token.type==='link_open'){const href=token.attrGet('href');if(href&&!/^(?:[a-z]+:|#)/i.test(href)){const [path,fragment]=href.split('#');const target=posix.normalize(posix.join(posix.dirname(source),path));if(target.endsWith('.md')){if(!sources.includes(target))token.attrSet('href','https://github.com/Minireel/HGhub/blob/main/'+target+(fragment?'#'+fragment:''));else token.attrSet('href',base+dest(target)+(fragment?'#'+fragment:''));}else token.attrSet('href',base+target+(fragment?'#'+fragment:''));}}if(token.children)walk(token.children);}};
  walk(tokens);const ids=new Map();
  for(let i=0;i<tokens.length;i++)if(tokens[i].type==='heading_open'){const title=tokens[i+1].content;const stem=title.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,'').replace(/\s/g,'-');const count=ids.get(stem)||0;ids.set(stem,count+1);tokens[i].attrSet('id',stem+(count?'-'+count:''));}
@@ -36,7 +38,7 @@ for(const name of guides.filter(n=>!['index.md','agent.md','deployment.md'].incl
  zip.addFile('hghub-plugin-dev/references/'+name,Buffer.from(guide));
 }
 for(const name of protocol){
- const text=(await readFile('docs/plugin-protocol/'+name,'utf8')).replaceAll('../developers/','../');
+ const text=(await readMarkdown('docs/plugin-protocol/'+name)).replaceAll('../developers/','../');
  zip.addFile('hghub-plugin-dev/references/protocol/'+name,Buffer.from(text));
 }
 await writeFile(resolve(out,'downloads/hghub-plugin-dev.zip'),zip.toBuffer());

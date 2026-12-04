@@ -15,7 +15,7 @@ export function isLastWatched(progress:LocalProgress|undefined,playlistId:string
 }
 
 export type SeriesEpisode={episodeId:string;playlistId?:string;label:string;number?:number;durationSec?:number;archive?:CachedMedia;canStream:boolean};
-export type CachedSeriesPlayback={show:import("./mediaCache").CachedSeries;detail?:import("./protocol").MediaDetail;start:SeriesEpisode};
+export type CachedSeriesPlayback={show:import("./mediaCache").CachedSeries;detail?:import("./protocol").MediaDetail;start:SeriesEpisode;resumeAt?:number};
 
 export function seriesEpisodeRows(archives:readonly CachedMedia[],lists:readonly Playlist[],playlistId:string|undefined,online:boolean):SeriesEpisode[]{
   const list=lists.find(row=>row.id===playlistId);

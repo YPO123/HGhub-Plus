@@ -1,7 +1,7 @@
 import type { Category, MediaItem, Section } from "./protocol";
 
 export interface HomeResume {
-  pluginId: string; item: MediaItem; episodeId: string; playlistId?: string; positionSec: number;
+  pluginId: string; item: MediaItem; episodeId: string; playlistId?: string; positionSec: number; openFull?:boolean; openDetails?:boolean;
 }
 const LAST = "hpp.home.last-viewed.v1";
 const DONE = "hpp.home.completed.v1";
@@ -15,6 +15,20 @@ export const isHomeArticle = (item: MediaItem) => isArticleLabel(item.badge) || 
 export const homeSectionItems = (sections: readonly Section[]) =>
   sections.filter(section=>!isArticleLabel(section.title) && !isArticleLabel(section.id))
     .flatMap(section=>section.items.filter(item=>!isHomeArticle(item)));
+export function homeChartItems(sections: readonly Section[]) {
+  const result=new Map<string,{item:MediaItem;rank:number}>();
+  for(const section of sections){
+    const title=section.title?.normalize("NFKC").replace(/\s/g,"") ?? "";
+    const chart=/^(?:rank|ranking|chart)(?::(?:hot|popular|plays|top))?$/i.test(section.id) ||
+      /(?:热播榜|熱播榜|热播排行|熱播排行|播放排行|热门榜|熱門榜|热门排行|熱門排行|人气榜|人氣榜|排行榜)|^(?:top\d+|trending|mostplayed)$/i.test(title);
+    if(!chart || isArticleLabel(section.title) || isArticleLabel(section.id))continue;
+    section.items.slice(0,10).forEach((item,i)=>{
+      if(!isHomeArticle(item) && (result.get(item.id)?.rank??Infinity)>i+1)result.set(item.id,{item,rank:i+1});
+    });
+  }
+  return [...result.values()].sort((a,b)=>a.rank-b.rank);
+}
+
 export function homeVideoCategories(categories: readonly Category[]): string[] {
   return categories.flatMap(category => {
     if(isArticleLabel(category.label) || isArticleLabel(category.id)) return [];
@@ -60,6 +74,14 @@ export function finishHomeEpisode(pluginId: string, mediaId: string, episodeId: 
 }
 function writeCompletions(all: Record<string, Completion>) {
   try { localStorage.setItem(DONE, JSON.stringify(Object.fromEntries(Object.entries(all).sort((a,b)=>b[1].at-a[1].at).slice(0, 4000)))); } catch { /* best effort */ }
+}
+export function homeFinishedWorks() {
+  const all = completions();
+  return (pluginId: string, item: MediaItem) => {
+    const done = all[homeMediaKey(pluginId, item.id)];
+    const count = Math.max(item.episodeCount ?? 0, item.totalEpisodes ?? 0);
+    return !!done?.finished && (done.episodeCount === undefined || count <= done.episodeCount);
+  };
 }
 export function homeExclusions() {
   const all = completions();

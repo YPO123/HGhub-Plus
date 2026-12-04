@@ -127,7 +127,7 @@ function LibraryPane({kind,active,side,open,openEpisode,openCached,manage,plugin
     .filter(e => host.prefs.mature || !host.plugins.find(p => p.meta.id === e.pluginId)?.meta.mature)
     .filter(e=>e.item.title.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))
     .sort((a, b) => kind === "history" ? (b.lastProgress?.at || 0) - (a.lastProgress?.at || 0) : b.updatedAt - a.updatedAt);
-  const cachedVisible=cached.filter(e=>(host.prefs.mature||!e.mature) && (e.title+" "+e.episodeLabel).toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const cachedVisible=cached.filter(e=>(host.prefs.mature||!e.mature&&(!host.privacyGreen||host.plugins.some(p=>p.meta.id===e.pluginId))) && (e.title+" "+e.episodeLabel).toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const selectedCached=cachedVisible.filter(entry=>selectedCache.has(entry.id));
   const visibleDownloads=downloads.filter(job=>{
     const plugin=host.plugins.find(source=>source.meta.id===job.pluginId);

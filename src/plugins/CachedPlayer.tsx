@@ -1,6 +1,9 @@
+import {finishHomeTitle} from "./homeWatchState";
+import { uniqueEpisodeLists, usePlayedEpisodes, notifyEpisodePlayed } from "./playedEpisodes";
+import {recordPrivacyVisit,usePrivacyPlaybackProbe,type PrivacyVisit} from "../privacyPlayback";
 import {createPortal} from "react-dom";
 import {useCachedCover} from "./CachedCover";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useMemo,useRef,useState} from "react";
 import {pluginCommand,pluginError,releaseMedia,type PreparedMedia} from "./client";
 import {likedEpisodeKey,useHost,type LocalProgress} from "./HostContext";
 import {episodeNeighbor,sameSeriesEpisode,seriesEpisodeRows,type CachedSeriesPlayback,type SeriesEpisode} from "./cachedEpisodeRows";
@@ -25,8 +28,10 @@ export default function CachedPlayer({entry,active,onBack}:{entry:CachedSeriesPl
   const app=useStore(), host=useHost(), request=usePluginRequests();
   const library=useRef(host);library.current=host;
   const {show:{artwork,episodes},start}=entry,{pluginId,mediaId}=artwork;
+  const playedEpisode=usePlayedEpisodes(pluginId,mediaId,active);
   const source=host.sources.find(item=>item.meta.id===pluginId&&item.methods.includes("media.resolvePlayback")&&["ready","unloaded"].includes(item.status));
   const [detailOpen,setDetailOpen]=useState(false);
+  const restoredPosition=useRef(entry.resumeAt);
   const [detail,setDetail]=useState(()=>entry.detail??cachedSeriesDetail(episodes)),[target,setTarget]=useState(start),[round,setRound]=useState(0);
   const [loaded,setLoaded]=useState<{target:SeriesEpisode;media?:PreparedMedia;error?:string}>();
   const [notice,setNotice]=useState(""),[auto,setAuto]=useState(0);
@@ -42,17 +47,26 @@ export default function CachedPlayer({entry,active,onBack}:{entry:CachedSeriesPl
   const poster=originalPoster??videoStill??readVideoPosterStill(posterKey);
   const progressKey=(row:SeriesEpisode)=>({pluginId,mediaId,playlistId:row.archive?.playlistId??row.playlistId,episodeId:row.episodeId});
 
+  const privateVisit=():PrivacyVisit|undefined=>{
+    const {episode,state}=current.current;
+    if(!state.started||state.completed)return;
+    return {kind:"cached",...progressKey(episode),positionSec:Math.max(0,state.position)};
+  };
+  usePrivacyPlaybackProbe(app.privacyPlayback,active&&host.privacyGuard&&!host.privacyGreen,privateVisit);
+
   const save=()=>{
     const {episode,state}=current.current;
     if(!state.started||!state.dirty)return;
     state.dirty=false;state.at=Date.now();
-    const snapshot={...progressKey(episode),episodeNumber:episode.number,positionSec:state.completed?0:state.position,durationSec:state.duration,completed:state.completed};
+    if(host.privacyGuard&&!host.privacyGreen)recordPrivacyVisit(privateVisit());
+    const snapshot={...progressKey(episode),episodeNumber:episode.number,positionSec:state.completed?0:state.position,durationSec:state.duration,completed:state.completed,played:true};
     const store=async()=>{
       if(!library.current.library.some(item=>item.pluginId===pluginId&&item.mediaId===mediaId)){
         const d=details.current;
         await pluginCommand("library.put",{pluginId,item:d??{id:mediaId,title:artwork.title,description:artwork.description,year:artwork.year}});
       }
       await pluginCommand("library.progress.set",snapshot);
+      notifyEpisodePlayed(pluginId,mediaId,snapshot.playlistId,snapshot.episodeId);
       await library.current.refreshLibrary();
     };
     write.current=write.current.then(store).catch(()=>{state.dirty=true;});
@@ -109,9 +123,11 @@ export default function CachedPlayer({entry,active,onBack}:{entry:CachedSeriesPl
     void Promise.allSettled([prepare(),write.current.then(readProgress)]).then(([result,saved])=>{
       if(result.status==="rejected"){if(live)setLoaded({target,error:pluginError(result.reason)});return;}
       if(!live){releaseMedia(result.value.sessionId);return;}
-      if(wantPosition&&saved.status==="fulfilled"){
-        capture.state.position=saved.value?.completed?0:saved.value?.positionSec??0;
-        capture.state.duration=saved.value?.durationSec??target.durationSec;
+      if(wantPosition){
+        const restored=target===start?restoredPosition.current:undefined;
+        if(restored!==undefined){capture.state.position=restored;restoredPosition.current=undefined;}
+        else if(saved.status==="fulfilled")capture.state.position=saved.value?.completed?0:saved.value?.positionSec??0;
+        if(saved.status==="fulfilled")capture.state.duration=saved.value?.durationSec??target.durationSec;
       }
       if(!offline)selection.current=rememberPlaybackSelection(result.value,selection.current);
       opened=result.value.sessionId;setLoaded({target,media:result.value});
@@ -156,6 +172,8 @@ export default function CachedPlayer({entry,active,onBack}:{entry:CachedSeriesPl
     }finally{switchPending.current=false;}
   };
   const preview=(row?:SeriesEpisode)=>row?{title:row.label,poster}:undefined;
+  const canonicalEpisodeLists=useMemo(()=>uniqueEpisodeLists(detail?.playlists),[detail?.playlists]);
+  const hasPlayedEpisode=(row:SeriesEpisode)=>playedEpisode(progressKey(row).playlistId,row.episodeId,canonicalEpisodeLists.get(row.episodeId));
   const ready=!!playing&&!playing.choices.external;
   const capture=()=>playing&&current.current.episode===target?current.current.state:undefined;
   const asEpisode=(row:SeriesEpisode,index:number):Episode=>({
@@ -214,14 +232,20 @@ export default function CachedPlayer({entry,active,onBack}:{entry:CachedSeriesPl
       autoReturn={{serial:auto,go:()=>void step(1),fromRoute:false}}
       panels={{cache:cachePanel,
       episodes:<div className="hg-episode-picker hpp-cached-detail-episodes"><div className="hg-section-title"><h3>选集</h3><span>{rows.length} 集</span></div><div className="hpp-episodes">{rows.map(row=><button type="button" key={JSON.stringify([row.playlistId,row.episodeId,row.archive?.id])} className={sameSeriesEpisode(row,target)?"selected":undefined}
-        disabled={!row.archive&&!row.canStream} aria-pressed={sameSeriesEpisode(row,target)} onClick={()=>choose(row)}>
+        data-played={hasPlayedEpisode(row)||undefined} aria-label={row.label+(hasPlayedEpisode(row)?"，已播放过":"")} data-unavailable={!row.archive&&!row.canStream||undefined} disabled={!row.archive&&!row.canStream} aria-pressed={sameSeriesEpisode(row,target)} onClick={()=>choose(row)}>
         <span>{row.number??row.label}</span>{row.archive&&<span className="hpp-offline-download-badge" aria-label="已下载"><IDownload size={13}/></span>}</button>)}</div></div>}}
-      onPlaying={()=>{const c=capture();if(!c)return;c.started=true;c.completed=false;c.dirty=true;save();}}
+      onPlaying={()=>{const c=capture();if(!c)return;if(!c.started)notifyEpisodePlayed(pluginId,mediaId,progressKey(target).playlistId,target.episodeId);c.started=true;c.completed=false;c.dirty=true;save();}}
       onPosition={(value,duration)=>{const c=capture();if(!c?.started||c.completed||!Number.isFinite(value))return;
         c.position=Math.max(0,value);if(duration&&Number.isFinite(duration))c.duration=duration;c.dirty=true;
         if(Date.now()-c.at>=10000)save();}}
       onStopped={save}
       onEnded={()=>{const c=capture();if(!c?.started||c.completed)return;c.position=0;c.completed=true;c.dirty=true;save();
+        const finale=rowList?.episodes.at(-1);
+        const count=Math.max(detail?.episodeCount??0,detail?.totalEpisodes??0);
+        if(detail?.id===mediaId && detail.status!=="ongoing" && detail.status!=="upcoming" && rowList && !rowList.next &&
+          (!rowList.kind || rowList.kind==="main" || rowList.kind==="dub") && finale?.id===target.episodeId && rowList.episodes.length>=count){
+          finishHomeTitle(pluginId,detail,Math.max(count,rowList.episodes.length));
+        }
         if(host.prefs.autoNext&&(after||canPage))setAuto(n=>n+1);}}
       onRetry={()=>{setNotice("");save();setRound(n=>n+1);}}
       onFailure={reason=>{

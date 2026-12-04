@@ -1,3 +1,4 @@
+import { importedHomeWeights } from "./migrationWeights";
 import { normalizeHomeTags } from "./homeRecommendations";
 
 // The recommendation aggregates are local and are not reported to any plugin.
@@ -55,7 +56,7 @@ export function recordHomeDwell(pluginId:string,mediaId:string,episodeId:string,
   save(rows);
 }
 export function homeDwellSignals(now=Date.now()) {
-  const source=new Map<string,number>(), tags=new Map<string,Map<string,number>>(), day=dayAt(now);
+  const {source,tags}=importedHomeWeights(0,now), day=dayAt(now);
   for(const r of rowsToday(now)) {
     const effective=Math.min(MAX_EPISODE_PER_DAY,r.seconds)*Math.pow(.5,(day-r.day)/7);
     source.set(r.pluginId,(source.get(r.pluginId) ?? 0)+effective);

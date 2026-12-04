@@ -44,6 +44,7 @@ ndk-context = "0.1"
 rquickjs = { version = "0.12.2", features = ["bindgen"] }
 
 [dev-dependencies]
+rand-test = { package = "rand", version = "0.10" }
 tempfile = "3"
 
 [patch.crates-io]

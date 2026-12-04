@@ -288,3 +288,59 @@ async fn capability_discovery_and_removal_keep_local_library() {
         "failed"
     );
 }
+
+#[test]
+fn watched_episodes_remain_watched_during_replay_without_leaking_between_sources_or_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("library.json");
+    let lib = Library::open(path.clone()).unwrap();
+    for plugin in ["a","b"] {
+        lib.operation("put", &json!({"pluginId":plugin,"item":{"id":"same","title":"Synthetic"}})).unwrap();
+    }
+    let row = |episode:&str, list:&str, done:bool, time:u32| json!({
+        "pluginId":"a","mediaId":"same","playlistId":list,"episodeId":episode,"positionSec":time,"completed":done
+    });
+    lib.operation("progress.set",&row("e1","one",true,0)).unwrap();
+    lib.operation("progress.set",&row("e1","one",false,17)).unwrap();
+    lib.operation("progress.set",&row("e1","two",false,3)).unwrap();
+    lib.operation("progress.set",&row("e2","one",false,20)).unwrap();
+    drop(lib);
+    let lib = Library::open(path).unwrap();
+    let replay=lib.operation("progress.get",&row("e1","one",false,0)).unwrap();
+    assert_eq!(replay["positionSec"],17);
+    assert_eq!(replay["completed"],false);
+    assert_eq!(replay["watched"],true);
+    assert_eq!(lib.operation("progress.watched",&json!({"pluginId":"a","mediaId":"same"})).unwrap(),
+        json!([{"playlistId":"one","episodeId":"e1"}]));
+    assert_eq!(lib.operation("progress.watched",&json!({"pluginId":"b","mediaId":"same"})).unwrap(),json!([]));
+    lib.operation("history.remove",&json!({"items":[{"pluginId":"a","mediaId":"same"}]})).unwrap();
+    assert_eq!(lib.operation("progress.watched",&json!({"pluginId":"a","mediaId":"same"})).unwrap(),json!([]));
+}
+
+#[test]
+fn played_marker_is_immediate_and_independent_of_resume_and_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("library.json");
+    let lib = Library::open(path.clone()).unwrap();
+    lib.operation("put", &json!({"pluginId":"a","item":{"id":"show","title":"Synthetic"}})).unwrap();
+    let request = json!({"pluginId":"a","mediaId":"show"});
+    let row = |episode:&str, played:bool, seconds:u32| json!({
+        "pluginId":"a","mediaId":"show","playlistId":"line","episodeId":episode,
+        "positionSec":seconds,"played":played,"completed":false
+    });
+    lib.operation("progress.set",&row("prepared",false,0)).unwrap();
+    assert_eq!(lib.operation("progress.opened",&request).unwrap(),json!([]));
+    lib.operation("progress.set",&row("new",true,0)).unwrap();
+    assert_eq!(lib.operation("progress.opened",&request).unwrap(),json!([{"playlistId":"line","episodeId":"new"}]));
+    assert_eq!(lib.operation("progress.watched",&request).unwrap(),json!([]));
+    lib.operation("progress.set",&row("new",false,0)).unwrap();
+    lib.operation("progress.set",&row("legacy",false,1)).unwrap();
+    drop(lib);
+    let lib = Library::open(path).unwrap();
+    assert_eq!(lib.operation("progress.opened",&request).unwrap(),
+        json!([{"playlistId":"line","episodeId":"legacy"},{"playlistId":"line","episodeId":"new"}]));
+    let p=lib.operation("progress.get",&row("new",false,0)).unwrap();
+    assert_eq!(p["positionSec"],0);
+    assert_eq!(p["completed"],false);
+    assert_eq!(p["played"],true);
+}

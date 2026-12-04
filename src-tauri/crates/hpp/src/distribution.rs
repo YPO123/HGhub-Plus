@@ -272,7 +272,7 @@ impl PluginManager {
     }
     pub(crate) async fn migration_restore_plugins(&self,value:&Value,download:bool)->Result<Value>{
         use sha2::{Digest,Sha256};
-        let list=value.as_array().filter(|v|v.len()<=160).ok_or_else(||PluginError::invalid("插件迁移清单格式无效"))?;
+        let list=value.as_array().filter(|v|v.len()<=100_000).ok_or_else(||PluginError::invalid("插件迁移清单格式无效"))?;
         let cancel=CancellationToken::new();
         let mut result=Vec::new();
         let mut seen=std::collections::HashSet::new();

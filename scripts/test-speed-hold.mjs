@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const source=await build({entryPoints:['src/components/speedHoldGesture.ts'],bundle:true,write:false,format:'esm'});
+const {speedHoldCrossing,speedHoldLane,speedHoldRate}=await import('data:text/javascript;base64,'+Buffer.from(source.outputFiles[0].text).toString('base64'));
+const neither={action:null,pulse:false};
+for(const [locked,adjusted,sign,action] of [[false,false,-1,"lock"],[true,false,1,"unlock"],[false,true,1,"lock"],[true,true,1,"lock"]]){
+ assert.deepEqual(speedHoldCrossing(locked,64*-sign,null,adjusted),adjusted?{action:"lock",pulse:true}:neither);
+ assert.deepEqual(speedHoldCrossing(locked,63*sign,null,adjusted),neither);
+ assert.deepEqual(speedHoldCrossing(locked,64*sign,null,adjusted),{action,pulse:true});
+ assert.deepEqual(speedHoldCrossing(locked,75*sign,action,adjusted),{action,pulse:false});
+ assert.deepEqual(speedHoldCrossing(locked,55*sign,action,adjusted),{action,pulse:false});
+ assert.deepEqual(speedHoldCrossing(locked,47*sign,action,adjusted),neither);
+}
+const rate=(dx,lane,base=2,dy=0)=>speedHoldRate(speedHoldLane(dx,lane,dy,base),base);
+assert.equal(rate(-49,0),1.5);
+assert.equal(rate(49,0),3);
+assert.equal(rate(15,1),2,'returning horizontally restores the initial rate');
+assert.equal(rate(15,1,2,65),3,'curving down still locks the selected rate');
+assert.equal(rate(-15,-1),2);
+assert.equal(rate(-15,-1,2,-65),1.5);
+assert.equal(rate(-49,1),1.5);
+assert.equal(rate(40,1),3,'do not chatter around the 48px entry mark');
+assert.equal(rate(-40,-1),1.5);
+assert.equal(rate(0,0,3),3,'the next hold starts from its chosen rate');
+assert.equal(rate(-49,0,3),2,'one left detent from 3× is 2×');
+assert.equal(rate(-95,-1,3),2,'stay at the middle until crossing the second detent');
+assert.equal(rate(-97,-1,3),1.5,'the second left detent reaches 1.5×');
+assert.equal(rate(-80,-2,3),1.5,'second detent also resists jitter');
+assert.equal(rate(-73,-2,3),2,'reverse from the second to the first offset');
+assert.equal(rate(-70,-1,3,65),2,'turn down and lock the intermediate 2×');
+assert.equal(rate(49,0,1.5),2,'right from 1.5× is 2×');
+assert.equal(rate(97,1,1.5),3);
+assert.equal(rate(97,0,3),3,'cannot pass 3×');
+console.log("Temporary speed hold: remembered origin, relative detents, hysteresis and lock directions passed.");

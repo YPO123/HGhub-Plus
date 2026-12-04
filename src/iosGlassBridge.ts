@@ -23,6 +23,12 @@ function visible(node: HTMLElement) {
   }
   return true;
 }
+function modalOpen() {
+  return !!document.querySelector('dialog[open], [aria-modal="true"]');
+}
+function cacheMenuOpen() {
+  return Array.from(document.querySelectorAll<HTMLElement>(".hg-cache-scope")).some(visible);
+}
 function buttons(node: HTMLElement) {
   return node instanceof HTMLButtonElement ? [node] : Array.from(node.querySelectorAll("button"));
 }
@@ -38,6 +44,8 @@ function start() {
   document.documentElement.dataset.hgNativeGlass = "true";
   let statusLayoutReady=true;
   native.hgGlassTap = (id, index) => {
+    // UIKit can deliver a tap from the previous frame while the menu is mounting.
+    if (modalOpen() || cacheMenuOpen()) return;
     const node = find(id);
     if (node) buttons(node)[index]?.click();
     schedule();
@@ -56,8 +64,8 @@ function start() {
     waiting = true;
     requestAnimationFrame(() => {
       waiting = false;
-      const modal = document.querySelector('dialog[open], [aria-modal="true"]');
-      const items = modal ? [] : (Object.keys(regions) as Region[]).flatMap(id => {
+      const modal = modalOpen();
+      const items = modal || cacheMenuOpen() ? [] : (Object.keys(regions) as Region[]).flatMap(id => {
         const node = find(id);
         if (!node) return [];
         const view = node.getBoundingClientRect();

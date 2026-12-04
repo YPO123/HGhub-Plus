@@ -38,6 +38,13 @@ assert.deepEqual(watch.homeVideoCategories([
   {id:'root',label:'发现',children:[{id:'a',label:'圖文爆料'},{id:'v',label:'短剧'}]},
 ]),['v'],'catalog fallback chooses video categories only');
 
+const chart=watch.homeChartItems([
+  {id:'rank:hot',title:'今日推荐',items:[article,similarlyNamedVideo,{id:'second',title:'另一部'}]},
+  {id:'rank:hot-other',title:'热播榜',items:[similarlyNamedVideo]},
+  {id:'regular',title:'随便看',items:[{id:'not-ranked',title:'未上榜'}]},
+]);
+assert.deepEqual(chart.map(({item,rank})=>[item.id,rank]),[['video',1],['second',3]],'preserve best rank for each eligible card, never include article cards or unranked sections');
+
 const ranked = watch.pinHomeNeighbor(['next','later'],['fetched'],()=>true);
 assert.deepEqual(ranked,{fixed:['next'],pool:['later','fetched']},'fetching or ranking cannot replace the advertised card');
 assert.equal(watch.resolveHomeSwipe(['current','new','next'],'next',x=>x,()=>true),2,'commit follows the work ID, not its stale index');
@@ -63,7 +70,7 @@ assert.equal(await watch.findHomeContinuation(detail,'ep-1','main',async()=>{act
 console.log('Home playback: persisted resume, watched exclusions, history cleanup, exact paginated next, final episode, unmatched clip and canceled navigation passed.');
 
 const gestureModule = await build({entryPoints:['src/components/playbackTaps.ts'],bundle:true,write:false,format:'esm'});
-const {playbackTaps,playbackTapActions}=await import('data:text/javascript;base64,'+Buffer.from(gestureModule.outputFiles[0].text).toString('base64'));
+const {playbackTaps,landscapeTapZone,landscapeSkip}=await import('data:text/javascript;base64,'+Buffer.from(gestureModule.outputFiles[0].text).toString('base64'));
 let clock=2000, id=0;
 const tasks=new Map(), actions=[];
 const taps=playbackTaps((fn,ms)=>{tasks.set(++id,{fn,at:clock+ms});return id;},id=>tasks.delete(id),()=>clock);
@@ -75,16 +82,23 @@ tap();advance(300);
 assert.deepEqual(actions,['immersive','pause/resume'],'one tap toggles playback');
 tap();taps.clear();advance(400);
 assert.equal(actions.length,2,'swipes, overlays and session changes can cancel a pending tap');
-const togglePlayback=()=>actions.push('playback'), toggleChrome=()=>actions.push('chrome');
-for (const landscape of [false,true]) {
-  const [single,double]=playbackTapActions(landscape,togglePlayback,toggleChrome);
-  single();double();
-  assert.deepEqual(actions.slice(-2),landscape?['chrome','playback']:['playback','chrome']);
-}
-const [innerSingle,innerDouble]=playbackTapActions(true,togglePlayback,toggleChrome,true);
-innerSingle();innerDouble();
-assert.deepEqual(actions.slice(-2),['playback','chrome'],'Duo inner screen keeps its gestures in landscape');
-console.log('Playback taps: portrait, landscape, single, double, and cancellation passed.');
+const landscapeTap=zone=>taps.tap(()=>actions.push("chrome"),()=>actions.push(zone),zone);
+landscapeTap("left");advance(90);landscapeTap("right");advance(400);
+assert.deepEqual(actions.slice(2),["chrome"],"opposite sides only reveal controls and do not seek");
+const mixedStart=actions.length;
+landscapeTap("center");advance(90);landscapeTap("right");advance(400);
+assert.deepEqual(actions.slice(mixedStart),["chrome"],"center then right must not pause or seek");
+landscapeTap("left");advance(100);landscapeTap("left");advance(400);
+assert.equal(actions.at(-1),"left");
+landscapeTap("center");advance(100);landscapeTap("center");advance(400);
+assert.equal(actions.at(-1),"center","middle double tap stands alone");
+assert.deepEqual([20,34.99,35,85,85.01,110].map(x=>landscapeTapZone(x,10,100)),["left","left","center","center","right","right"]);
+assert.deepEqual(landscapeSkip(50,100,"left"),{target:40,delta:-10});
+assert.deepEqual(landscapeSkip(50,100,"right"),{target:60,delta:10});
+assert.deepEqual(landscapeSkip(3,100,"left"),{target:0,delta:-3});
+assert.equal(landscapeSkip(96,100,"right").target,99.85);
+assert.equal(landscapeSkip(0,Infinity,"left"),undefined);
+console.log("Playback taps: portrait unchanged, landscape zones isolated and jumps bounded.");
 
 const metaModule=await build({entryPoints:['src/plugins/episodeMetadata.ts'],bundle:true,write:false,format:'esm',plugins:[{name:'mock-metadata',setup(build){build.onResolve({filter:/metadataCache$/},()=>({path:'fixture',namespace:'fixture'}));build.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:'export const readMetadata=(...args)=>globalThis.metadataFixture(...args);'}));}}]});
 const metadata=await import('data:text/javascript;base64,'+Buffer.from(metaModule.outputFiles[0].text).toString('base64'));

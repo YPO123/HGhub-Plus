@@ -61,12 +61,16 @@ export function useSeekInput({ time, duration, enabled = true, resetKey, relativ
       onPointerUp: (e: PointerEvent<HTMLInputElement>) => {
         const p = pointer.current;
         if (!p || p.id !== e.pointerId) return;
-        const moved = p.moved || Math.abs(e.clientX - p.x) > 3;
-        const target = relative ? relativeSeekTarget(p.base, e.clientX - p.x, p.width, duration) : targetAt(e);
+        if (relative) e.preventDefault();
+        const moved = relative ? p.moved : p.moved || Math.abs(e.clientX - p.x) > 3;
+        const target = relative ? p.target : targetAt(e);
         const input = moved ? "drag" : "click";
         release(); setPreview(null);
         latest.current.onInteraction?.("up", input, relative && !moved ? p.base : target);
         if (seekable && (!relative || moved)) latest.current.onSeek(target, input);
+      },
+      onClick: (e: React.MouseEvent<HTMLInputElement>) => {
+        if (relative && e.detail > 0) e.preventDefault();
       },
       onPointerCancel: cancel,
       onLostPointerCapture: () => { if (pointer.current) cancel(); },

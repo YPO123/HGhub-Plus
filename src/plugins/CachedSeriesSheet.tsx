@@ -1,4 +1,5 @@
-import {useEffect,useRef,useState} from "react";
+import { uniqueEpisodeLists, usePlayedEpisodes } from "./playedEpisodes";
+import {useEffect,useMemo,useRef,useState} from "react";
 import {IDownload} from "../icons";
 import {fmtTime} from "../format";
 import MediaDetailSheet from "./MediaDetailSheet";
@@ -17,6 +18,7 @@ export default function CachedSeriesSheet({show,close,onPlay,initialDetail,initi
 }){
   const {artwork,episodes}=show,{pluginId,mediaId}=artwork;
   const host=useHost(), source=host.sources.find(item=>item.meta.id===pluginId&&item.methods.includes("media.getDetail"));
+  const playedEpisode=usePlayedEpisodes(pluginId,mediaId);
   const history=host.library.find(item=>item.pluginId===pluginId&&item.mediaId===mediaId);
   const args={id:mediaId};
   const [detail,setDetail]=useState(()=>initialDetail??(source?peekMetadata<MediaDetail>(source,"media.getDetail",args):undefined)??cachedSeriesDetail(episodes));
@@ -70,12 +72,14 @@ export default function CachedSeriesSheet({show,close,onPlay,initialDetail,initi
   const retry=()=>{setLoading(true);setFailed(false);setAttempt(n=>n+1);};
   const chooseList=(id:string)=>{setListId(id);setEpisodePage(0);};
   const toggleFavorite=()=>{setActionError("");void host.put(pluginId,item,{tracking:!history?.tracking}).catch(error=>{if(valid.current)setActionError(pluginError(error));});};
+  const canonicalEpisodeLists=useMemo(()=>uniqueEpisodeLists(detail?.playlists),[detail?.playlists]);
   const render=(row:SeriesEpisode)=>{
     const {label,playlistId,episodeId,archive,canStream}=row;
     const last=isLastWatched(progress,playlistId,episodeId);
+    const played=playedEpisode(archive?.playlistId??playlistId,episodeId,canonicalEpisodeLists.get(episodeId));
     return <button type="button" key={JSON.stringify([playlistId,episodeId,archive?.id])} className={last?"selected":undefined}
-      aria-label={label+(archive?"，已下载":canStream?"，在线播放":"，不可用")} aria-pressed={last}
-      title={label} disabled={!archive&&!canStream} onClick={()=>play(row)}>
+      data-played={played||undefined} aria-label={label+(played?"，已播放过":"")+(archive?"，已下载":canStream?"，在线播放":"，不可用")} aria-pressed={last}
+      title={label} data-unavailable={!archive&&!canStream||undefined} disabled={!archive&&!canStream} onClick={()=>play(row)}>
       <span className="hpp-cached-episode-label">{row.number??label}</span>
       {last&&<small>{progress?.completed?"已看完":progress?.positionSec?fmtTime(progress.positionSec):"上次观看"}</small>}
       {archive&&<span className="hpp-offline-download-badge" aria-hidden="true"><IDownload size={13}/></span>}

@@ -40,6 +40,12 @@ fn flag(v: &Value, k: &str) -> Result<Option<bool>> {
         })
         .transpose()
 }
+fn watched(row: &Value) -> bool {
+    row["watched"] == true || row["completed"] == true
+}
+fn opened(row: &Value) -> bool {
+    row["played"] == true || watched(row) || row["positionSec"].as_f64().is_some_and(|n| n > 0.0)
+}
 fn progress_key(p: &Value) -> Result<String> {
     let playlist = if p.get("playlistId").is_some() {
         Some(ident(p, "playlistId")?)
@@ -72,6 +78,13 @@ impl Library {
             .data
             .lock()
             .map_err(|_| PluginError::internal("片库锁不可用"))?;
+        if matches!(action, "progress.watched" | "progress.opened") {
+            let plugin = ident(p, "pluginId")?;
+            let media = ident(p, "mediaId")?;
+            return Ok(Value::Array(lock.progress.values().filter(|row|
+                row["pluginId"] == plugin && row["mediaId"] == media && if action == "progress.opened" { opened(row) } else { watched(row) }
+            ).map(|row| json!({"playlistId":row["playlistId"],"episodeId":row["episodeId"]})).collect()));
+        }
         let mut data = lock.clone();
         let out = match action {
             "list" => json!(data.entries.values().collect::<Vec<_>>()),
@@ -123,42 +136,78 @@ impl Library {
                 }
                 Value::Null
             }
+            "migration.export" => json!({
+                "library": data.entries.values().collect::<Vec<_>>(),
+                "history": data.progress.values().collect::<Vec<_>>()
+            }),
             "migration.import" => {
-                let items=p["items"].as_array().filter(|v|v.len()<=1500)
+                let items=p["items"].as_array().filter(|v|v.len()<=100_000)
                     .ok_or_else(||PluginError::invalid("片库迁移清单格式无效"))?;
+                let history=p.get("history").map(|rows|rows.as_array().filter(|v|v.len()<=100_000)
+                    .ok_or_else(||PluginError::invalid("播放记录迁移清单格式无效"))).transpose()?;
+                let clean_progress=|row:&Value,plugin:&str,id:&str|->Result<Value>{
+                    let seconds=|k:&str|row[k].as_f64().filter(|n|n.is_finite()&&*n>=0.0);
+                    let episode=ident(row,"episodeId")?;
+                    let pos=seconds("positionSec").ok_or_else(||PluginError::invalid("播放位置无效"))?;
+                    let at=row["at"].as_u64().ok_or_else(||PluginError::invalid("播放时间无效"))?;
+                    let mut progress=json!({"pluginId":plugin,"mediaId":id,"episodeId":episode,"positionSec":pos,"at":at});
+                    if row.get("playlistId").is_some(){progress["playlistId"]=json!(ident(row,"playlistId")?);}
+                    if let Some(d)=seconds("durationSec"){progress["durationSec"]=json!(d);}
+                    if let Some(n)=seconds("episodeNumber"){progress["episodeNumber"]=json!(n);}
+                    if let Some(done)=flag(row,"completed")?{progress["completed"]=json!(done);}
+                    if flag(row,"watched")?==Some(true)||progress["completed"]==true{progress["watched"]=json!(true);}
+                    if flag(row,"played")?==Some(true){progress["played"]=json!(true);}
+                    Ok(progress)
+                };
                 let mut imported=0;
+                let mut progress_rows=Vec::new();
+                let mut incoming_entries=BTreeSet::new();
                 for row in items {
                     let plugin=ident(row,"pluginId")?;
                     let item=model::media_item(row["item"].clone(),true)?;
-                    let id=ident(&item,"id")?;
+                    let id=ident(&item,"id")?.to_owned();
                     let favorite=flag(row,"favorite")?.unwrap_or(false);
                     let tracking=flag(row,"tracking")?.unwrap_or(false);
-                    let old=&row["lastProgress"];
-                    let seconds=|k:&str|old[k].as_f64().filter(|n|n.is_finite()&&*n>=0.0);
-                    let progress=match (ident(old,"episodeId"),seconds("positionSec"),old["at"].as_u64()) {
-                        (Ok(episode),Some(pos),Some(at))=>{
-                            let mut value=json!({"pluginId":plugin,"mediaId":id,"episodeId":episode,"positionSec":pos,"at":at});
-                            if let Ok(playlist)=ident(old,"playlistId"){value["playlistId"]=json!(playlist);}
-                            if let Some(d)=seconds("durationSec"){value["durationSec"]=json!(d);}
-                            if let Some(n)=seconds("episodeNumber"){value["episodeNumber"]=json!(n);}
-                            if let Some(done)=old["completed"].as_bool(){value["completed"]=json!(done);}
-                            Some(value)
-                        },
-                        _=>None
-                    };
-                    if !favorite && !tracking && progress.is_none(){continue;}
-                    let k=key(&[plugin,id]);
+                    let k=key(&[plugin,&id]);
+                    if !data.entries.contains_key(&k){incoming_entries.insert(k.clone());}
                     let entry=data.entries.entry(k).or_insert_with(||json!({"pluginId":plugin,"mediaId":id,"item":item,"favorite":false,"tracking":false,"updatedAt":now()}));
                     if favorite {entry["favorite"]=json!(true);}
                     if tracking {entry["tracking"]=json!(true);}
-                    if let Some(progress)=progress {
-                        let at=progress["at"].as_u64().expect("validated above");
-                        if entry["lastProgress"]["at"].as_u64().is_none_or(|current| at>current){entry["lastProgress"]=progress.clone();}
-                        let key=progress_key(&progress)?;
-                        if data.progress.get(&key).and_then(|v|v["at"].as_u64()).is_none_or(|current| at>current){data.progress.insert(key,progress);}
+                    if entry["latestLabel"].is_null(){
+                        if let Some(label)=row["latestLabel"].as_str(){entry["latestLabel"]=json!(label.chars().take(200).collect::<String>());}
                     }
+                    if let Some(progress)=row.get("lastProgress"){progress_rows.push(clean_progress(progress,plugin,&id)?);}
                     imported+=1;
                 }
+                for row in history.into_iter().flatten(){
+                    progress_rows.push(clean_progress(row,ident(row,"pluginId")?,ident(row,"mediaId")?)?);
+                }
+                for mut progress in progress_rows{
+                    let k=key(&[ident(&progress,"pluginId")?,ident(&progress,"mediaId")?]);
+                    let Some(entry)=data.entries.get_mut(&k) else {return Err(PluginError::invalid("播放记录缺少作品资料"));};
+                    let at=progress["at"].as_u64().expect("validated above");
+                    let pkey=progress_key(&progress)?;
+                    let local=data.progress.get(&pkey);
+                    let incoming_watched=watched(&progress);
+                    let incoming_opened=opened(&progress);
+                    if local.is_some_and(watched){progress["watched"]=json!(true);}
+                    if local.is_some_and(|old| old["played"]==true || (opened(old)&&!opened(&progress))){progress["played"]=json!(true);}
+                    if local.and_then(|v|v["at"].as_u64()).is_none_or(|current|at>current){
+                        data.progress.insert(pkey,progress.clone());
+                    }else{
+                        let existing=data.progress.get_mut(&pkey).expect("present");
+                        if incoming_watched{existing["watched"]=json!(true);}
+                        if incoming_opened&&!opened(existing){existing["played"]=json!(true);}
+                    }
+                    if entry["lastProgress"]["at"].as_u64().is_none_or(|current| at>current){
+                        entry["updatedAt"]=json!(at);
+                        entry["lastProgress"]=progress;
+                    }
+                }
+                // Library metadata travelling only to identify an episode must not create
+                // a new item if the data contained no saved status or valid progress.
+                data.entries.retain(|k,entry|!incoming_entries.contains(k)||
+                    entry["tracking"]==true||entry["favorite"]==true||!entry["lastProgress"].is_null());
                 json!(imported)
             }
             "put" => {
@@ -213,6 +262,13 @@ impl Library {
                 if let Some(done) = flag(p, "completed")? {
                     progress["completed"] = json!(done);
                 }
+                let episode_key = progress_key(p)?;
+                if flag(p, "played")? == Some(true) || data.progress.get(&episode_key).is_some_and(opened) {
+                    progress["played"] = json!(true);
+                }
+                if watched(&progress) || data.progress.get(&episode_key).is_some_and(watched) {
+                    progress["watched"] = json!(true);
+                }
                 if let Some(v) = p.get("episodeNumber") {
                     if !v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0) {
                         return Err(PluginError::invalid("episodeNumber 必须为非负数字"));
@@ -225,7 +281,7 @@ impl Library {
                 } else {
                     return Err(PluginError::invalid("请先保存片库条目"));
                 }
-                data.progress.insert(progress_key(p)?, progress.clone());
+                data.progress.insert(episode_key, progress.clone());
                 progress
             }
             "progress.get" => data
@@ -261,7 +317,7 @@ impl Library {
             }
             _ => return Err(PluginError::new("UNSUPPORTED", "未知片库操作")),
         };
-        if !matches!(action, "list" | "get" | "progress.get" | "sources.get") {
+        if !matches!(action, "list" | "get" | "progress.get" | "progress.watched" | "sources.get" | "migration.export") {
             atomic_write(&self.path, &serde_json::to_vec(&data).unwrap())?;
             *lock = data;
         }

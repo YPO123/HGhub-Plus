@@ -31,3 +31,7 @@
   .hg-migration[open]{animation:hg-migration-enter .2s ease-out}
   @keyframes hg-migration-enter{from{opacity:0;transform:translateY(12px)}}
 }
+.hg-migration-export-options{grid-template-columns:repeat(2,minmax(0,1fr))}
+.hg-migration-capacity{padding:0 14px 12px}
+.hg-migration-capacity ul{padding:8px 0;list-style:none;font-size:13px;line-height:1.6}
+.hg-migration-capacity .hg-migration-options{padding:0}

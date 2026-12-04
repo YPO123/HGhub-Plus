@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { toggleVideoPictureInPicture } from "../privacyMode";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setMobileOrientation } from "../orientation";
 import { isMobile } from "../environment";
@@ -7,7 +8,8 @@ import { useSeekInput } from "../useSeekInput";
 import {useHost} from "../plugins/HostContext";
 import { landscapeDock, LANDSCAPE_PILL_HEIGHT } from "./landscapeDock";
 import { mobileVideoFraming, mobileVideoLayout } from "../mobileVideoLayout";
-import { PLAYBACK_RATES, useStore } from "../store";
+import { useStore } from "../store";
+import PlaybackRateSlider from "./PlaybackRateSlider";
 import { createPortal } from "react-dom";
 import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
@@ -19,12 +21,13 @@ import { registerBackHandler } from "../back";
 import { cacheScrubChoice } from "./cacheScrub";
 import CacheQuickMenu,{cacheMenuRows,type CachePrompt} from "./CacheQuickMenu";
 import { playerHaptic } from "../haptics";
+import {speedHoldCrossing,speedHoldLane,speedHoldRate,type SpeedHoldAction} from "./speedHoldGesture";
 import ActionBurst,{useActionBurst} from "./ActionBurst";
 import { IOS_BACK_EDGE } from "../iosBackGesture";
 import { useVerticalSwipe } from './useVerticalSwipe';
-import { playbackTapActions, playbackTaps } from './playbackTaps';
+import { landscapeSkip, landscapeTapZone, playbackTaps } from './playbackTaps';
 import type { PreparedMedia } from "../plugins/client";
-import { IMore, IFeedVolumeMute, IPip, IBack, IBoltF, IChevR, ICheck, IChevronDown, IChevronUp, IClose, ICommentF, ICompress, IDownload, IGrid, IExpand, IList, ILockF, IPauseF, IPlayF, IRotate, ISearch, ISettings, IStarF, IVol, IVolMute } from "../icons";
+import { IMore, IFeedVolumeMute, IPip, IBack, IBoltF, IChevR, IChevronDown, IChevronUp, IClose, ICommentF, ICompress, IDownload, IGrid, IExpand, IList, ILockF, IPauseF, IPlayF, IRotate, ISearch, ISettings, IStarF, IVol, IVolMute } from "../icons";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback" | "cache";
 type GestureMode = "idle" | "hold" | "horizontal" | "detail" | "pan";
@@ -36,8 +39,8 @@ export interface FeedPresentation {
   episodeLabel?: string; episodeNumber?: number; qualityLabel?: string; episodeCount?: number; favorite?: boolean; onFavorite?: () => void; episodeLiked?: boolean; onEpisodeLike?: () => void; onEpisodeCache?: () => void; cacheMessage?:string; cachePercent?:number; cachePrompt?:CachePrompt;
   panels?: Partial<Record<PlayerPanel, ReactNode>>; social?: ReactNode; topLeading?: ReactNode;
   onPanelChange?: (panel: PlayerPanel) => void;
-  onBack?: () => void; onNext?: () => void; onRecommend?: () => void; onPrevious?: () => void; onNextEpisode?: () => void; onPreviousEpisode?: () => void;
-  queueIndex?: number; total?: number; preservePresentation?:boolean; fullscreenScope?: { current: boolean }; autoReturn?: { serial:number; go?:()=>void; fromRoute:boolean; manual?:boolean };
+  onBack?: () => void; onNext?: () => void; onQuickSkip?:()=>void; onRecommend?: () => void; onPrevious?: () => void; onNextEpisode?: () => void; onPreviousEpisode?: () => void;
+  queueIndex?: number; total?: number; preservePresentation?:boolean; adoptSeasonPresentation?:boolean; fullscreenScope?: { current: boolean }; autoReturn?: { serial:number; go?:()=>void; fromRoute:boolean; manual?:boolean };
   nextPending?:boolean; onNextPending?:()=>void;
   previousPreview?: { title: string; poster?: string }; nextPreview?: { title: string; poster?: string };
 }
@@ -52,7 +55,7 @@ export interface FeedProps extends FeedPresentation {
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
 export default function Feed({media, position, active=true, viewActive=active, navigationActive=active, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, onSustainedStall, onVideoDecoded,
  title="", author="", description="", score, poster:posterUrl, episodeLabel="", episodeNumber, qualityLabel, episodeCount=0, favorite=false, onFavorite, episodeLiked=false, onEpisodeLike, onEpisodeCache, cacheMessage, cachePercent, cachePrompt,
- playIntent=0, mode="full", onOpenDetail, detailSwipe, panels={}, social, topLeading, onPanelChange, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, preservePresentation=false, fullscreenScope, autoReturn, previousPreview, nextPreview, nextPending, onNextPending}: FeedProps) {
+ playIntent=0, mode="full", onOpenDetail, detailSwipe, panels={}, social, topLeading, onPanelChange, onBack, onNext, onQuickSkip, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, preservePresentation=false, adoptSeasonPresentation=false, fullscreenScope, autoReturn, previousPreview, nextPreview, nextPending, onNextPending}: FeedProps) {
   const store=useStore(), {muted,setMuted,volume,setVolume}=store;
   const {prefs}=useHost();
   const activeRef = useRef(active); activeRef.current = active;
@@ -87,12 +90,16 @@ export default function Feed({media, position, active=true, viewActive=active, n
   const lastWheel=useRef(0);
   const playKey=media ? `${media.sessionId}:${media.version}` : "pending", playUrl=media?.url;
   const [hint,setHint]=useState("");
+  const [jumpCue,setJumpCue]=useState<{side:"left"|"right";seconds:number}>();
+  const jumpTimer=useRef<number|undefined>(undefined);
+  useEffect(()=>{setJumpCue(undefined);return()=>window.clearTimeout(jumpTimer.current);},[playKey]);
   const toast=(message:string,_kind?:string)=>setHint(message);
   useEffect(()=>{if(!hint)return;const t=window.setTimeout(()=>setHint(""),2200);return()=>window.clearTimeout(t);},[hint]);
   const [subtitle,setSubtitle]=useState(-1);
   useEffect(()=>setSubtitle(media?.playback.subtitles?.filter(t=>t.format==="vtt").findIndex(t=>t.default)??-1),[playKey]);
   const cachePromptRef=useRef(cachePrompt);cachePromptRef.current=cachePrompt;
   const cacheMenuRef=useRef<HTMLDivElement>(null);
+  const pauseAnchor=useRef<HTMLButtonElement>(null);
   const [cacheChoice,setCacheChoice]=useState<ReturnType<typeof cacheScrubChoice>>();
   const cacheChoiceRef=useRef<ReturnType<typeof cacheScrubChoice>>(undefined);
   const scrubCacheChoice=(y:number,originY:number)=>{
@@ -147,15 +154,15 @@ export default function Feed({media, position, active=true, viewActive=active, n
   const openSpeed = (button: HTMLButtonElement) => {
     const rect = button.getBoundingClientRect(), viewport = window.innerWidth;
     speedButton.current = button;
-    const width = Math.min(270, viewport - 24);
+    const width = Math.min(420, viewport - 24);
     const left = Math.max(12, Math.min(viewport - width - 12, rect.left + rect.width / 2 - width / 2));
     const y = rect.bottom + 8;
-    setSpeedPosition({left, width, ...(y + 176 < window.innerHeight ? {top:y} : {bottom:window.innerHeight - rect.top + 8})});
-    playerHaptic("tap");setPanel("speed");
+    setSpeedPosition({left, width, ...(y + 90 <= window.innerHeight - 12 ? {top:y} : {bottom:window.innerHeight - rect.top + 8})});
+    setPanel("speed");
   };
   useEffect(() => {
     if (panel !== "speed" || !active) return;
-    speedOptions.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({preventScroll:true});
+    speedOptions.current?.querySelector<HTMLInputElement>('input[type="range"]')?.focus({preventScroll:true});
     const close = () => setPanel(null);
     window.addEventListener("resize", close);
     return () => window.removeEventListener("resize", close);
@@ -205,10 +212,18 @@ export default function Feed({media, position, active=true, viewActive=active, n
   const [fullscreen, setFullscreen] = useState(()=>!!document.fullscreenElement);
 
   /* —— 移动端手势 & 竖屏横片缩放 —— */
-  const [holdSpeed, setHoldSpeed] = useState(false);
-  const [speedLock, setSpeedLock] = useState(false);
+  const [holdRate,setHoldRate]=useState<number|null>(null),[speedLock,setSpeedLock]=useState<number|null>(null);
+  const holdSpeed=holdRate!==null;
   const holdRef = useRef(false);
-  const lockArmedRef = useRef(false);
+  const holdTune=useRef<{lane:number;startRate:number;rate:number}>({lane:0,startRate:2,rate:2});
+  const speedHoldAction=useRef<SpeedHoldAction>(null);
+  const [speedPreview,setSpeedPreview]=useState<SpeedHoldAction>(null);
+  const showSpeedAction=(action:SpeedHoldAction)=>{
+    if (speedHoldAction.current===action) return;
+    speedHoldAction.current=action;
+    setSpeedPreview(action);
+  };
+  const speedBadgeLocked=speedPreview==="lock"||(speedLock!==null&&speedPreview!=="unlock");
   /* 竖屏下横屏视频适应模式 + 双指无级缩放/平移 */
   const [portraitFit, setPortraitFit] = useState<"contain" | "cover">("contain");
   const [manualFraming,setManualFraming]=useState(false);
@@ -230,8 +245,15 @@ export default function Feed({media, position, active=true, viewActive=active, n
     loadingNextTimer.current=window.setTimeout(()=>setLoadingNextHint(false),1800);
   };
   useEffect(()=>()=>window.clearTimeout(loadingNextTimer.current),[]);
+  const firstPlayingAt=useRef<number | undefined>(undefined);
+  const failedPreview=useRef(false);failedPreview.current=!!(err||error);
+  const manualNext=onNext?()=>{
+    if(onQuickSkip && !document.hidden && !failedPreview.current &&
+      (firstPlayingAt.current===undefined || performance.now()-firstPlayingAt.current<4000)) onQuickSkip();
+    onNext();
+  }:undefined;
   const swipe = useVerticalSwipe(!isDesktop && navigationActive && !controlsLocked && !panel && zoom.scale <= 1.05,
-    preview ? onPrevious : onPreviousEpisode, preview ? nextPending ? undefined : onNext : onNextEpisode,
+    preview ? onPrevious : onPreviousEpisode, preview ? nextPending ? undefined : manualNext : onNextEpisode,
     preview&&!!nextPending,announceLoadingNext,previousPreview,nextPreview);
   const pinchRef = useRef<{
     dist0: number; midX0: number; midY0: number; scale0: number; x0: number; y0: number;
@@ -247,7 +269,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
   } | null>(null);
 
   /* 倍速：长按 / 锁定 → 2.0x，否则用基准倍速 */
-  const effRate = holdSpeed || speedLock ? 2 : rate;
+  const effRate = holdRate ?? speedLock ?? rate;
   /* 进度条显示百分比（拖动时用拖动值） */
   const barProgress = barPct ?? (duration ? time / duration : 0);
   const adaptiveVideo=mobileVideoLayout(surfaceSize.w,surfaceSize.h,vsize.w,vsize.h,{
@@ -279,16 +301,43 @@ export default function Feed({media, position, active=true, viewActive=active, n
     },delay));
   }, [stopRotationPlay]);
   const togglePlayback = () => { stopRotationPlay(); videoRef.current?.toggle(); };
-  const tapVideo = () => {
+  const centerButtonAt = useRef(-Infinity);
+  const tapCenterButton = () => {
+    if(cachePrompt)return;
+    if(!isDesktop && vpLandscape){
+      const now=performance.now();
+      if(now-centerButtonAt.current<260)return;
+      centerButtonAt.current=now;
+    }
+    clearTapTimer();
+    if(paused)videoRef.current?.play();else togglePlayback();
+  };
+  const tapVideo = (clientX?:number) => {
     if (!activeRef.current || controlsLocked || panel || !playUrl) return;
-    taps.tap(...playbackTapActions(!isDesktop && vpLandscape,
-      () => { if (activeRef.current) togglePlayback(); },
-      () => { if (activeRef.current) setClean(c=>!c); },
-      document.documentElement.matches("[data-hghub-horizontal]:not([data-hghub-closed])"),
-    ));
+    const playback=()=>{ if (activeRef.current) togglePlayback(); };
+    const chrome=()=>{ if (activeRef.current) setClean(c=>!c); };
+    const frame=boxRef.current?.getBoundingClientRect();
+    if(isDesktop||!vpLandscape||clientX===undefined||!frame){taps.tap(playback,chrome);return;}
+    const zone=landscapeTapZone(clientX,frame.left,frame.width);
+    const reveal=()=>{if(activeRef.current)setClean(false);};
+    if(zone==="center"){
+      taps.tap(chrome,()=>{reveal();playback();},zone);
+      return;
+    }
+    taps.tap(reveal,()=>{
+      const video=videoRef.current?.el();
+      if(!activeRef.current||!video)return;
+      const jump=landscapeSkip(video.currentTime,video.duration,zone);
+      if(!jump||Math.abs(jump.delta)<.05)return;
+      videoRef.current?.seek(jump.target,"landscape_double_tap");setTime(jump.target);
+      setJumpCue({side:zone,seconds:Math.round(Math.abs(jump.delta))});
+      window.clearTimeout(jumpTimer.current);
+      jumpTimer.current=window.setTimeout(()=>setJumpCue(undefined),850);
+    },zone);
   };
 
-  const localRotation = useRef(false), rotationRequest = useRef(0);
+  const localRotation = useRef(adoptSeasonPresentation && !!store.homeHandoff.current?.forced), rotationRequest = useRef(0);
+  useEffect(() => { if (adoptSeasonPresentation) store.homeHandoff.current = null; }, [adoptSeasonPresentation]);
   const forcedRotation = fullscreenScope ?? localRotation;
   const [rotating,setRotating] = useState(false);
   const viewport = useRef(vpLandscape);
@@ -298,6 +347,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
       const isLand = window.innerWidth > window.innerHeight;
       if (isLand === viewport.current) return;
       viewport.current = isLand;
+      clearTapTimer();
       setVpLandscape(isLand);
       if (viewActive && !preview && !forcedRotation.current) {
         setFs(isLand);
@@ -311,7 +361,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("orientationchange", onViewportChange);
     };
-  }, [isDesktop, viewActive, preview, setFs, keepPlayingThroughTransition]);
+  }, [isDesktop, viewActive, preview, setFs, keepPlayingThroughTransition, clearTapTimer]);
 
   const releaseRotation = useCallback(() => {
     rotationRequest.current++;
@@ -382,7 +432,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
     if(autoReturn.manual || isDesktop || controlsLocked || panel || zoom.scale>1.05 || !swipe.advance(goNext,boxRef.current?.clientHeight || window.innerHeight)) goNext();
   },[autoReturn?.serial,autoReturn?.go,viewActive,active]);
 
-  const go=(delta:number)=>{ if(!active || controlsLocked || panel) return; if(preview) delta>0 ? onNext?.() : onPrevious?.(); else delta>0 ? onNextEpisode?.() : onPreviousEpisode?.(); };
+  const go=(delta:number)=>{ if(!active || controlsLocked || panel) return; if(preview) delta>0 ? manualNext?.() : onPrevious?.(); else delta>0 ? onNextEpisode?.() : onPreviousEpisode?.(); };
   const onTimeTick=(t:number)=>{
     setTime(t);
     const v=videoRef.current?.el();
@@ -416,28 +466,24 @@ export default function Feed({media, position, active=true, viewActive=active, n
   const mediaActions = (labels: boolean) => <>
     <EpisodeLikeButton liked={episodeLiked} labels={labels} onLike={onEpisodeLike} onCache={labels && panels.cache ? ()=>setPanel("cache") : onEpisodeCache}
       onCacheScrub={labels?undefined:scrubCacheChoice} onCacheRelease={labels?undefined:releaseCacheChoice}/>
-    <button type="button" data-feed-action="favorite" onClick={()=>{if(onFavorite){playerHaptic("tap");if(!favorite)starBurst.pop();onFavorite();}}} disabled={!onFavorite} aria-label={favorite?"取消追更":"收藏并追更"} aria-pressed={favorite}><span className="hg-action-glyph"><span className={starBurst.burst?"hg-action-kick":undefined} key={starBurst.burst}><IStarF size={28}/></span><ActionBurst pulse={starBurst.burst}/></span>{labels&&<small>{favorite?"已收藏":"收藏"}</small>}</button>
-    <button type="button" data-feed-action="mute" data-mute-hidden={!muted||undefined} disabled={!muted} aria-hidden={!muted||undefined} aria-label="取消静音" aria-pressed={muted} onClick={()=>setMuted(false)}><span><IFeedVolumeMute size={28}/></span>{labels&&<small>已静音</small>}</button>
+    <button type="button" data-feed-action="favorite" onClick={()=>{if(onFavorite){playerHaptic("sharp");if(!favorite)starBurst.pop();onFavorite();}}} disabled={!onFavorite} aria-label={favorite?"取消追更":"收藏并追更"} aria-pressed={favorite}><span className="hg-action-glyph"><span className={starBurst.burst?"hg-action-kick":undefined} key={starBurst.burst}><IStarF size={28}/></span><ActionBurst pulse={starBurst.burst}/></span>{labels&&<small>{favorite?"已收藏":"收藏"}</small>}</button>
+    <button type="button" data-feed-action="mute" data-mute-hidden={!labels&&!muted||undefined} disabled={!labels&&!muted} aria-hidden={!labels&&!muted||undefined} aria-label={muted?"取消静音":"静音"} aria-pressed={muted} onClick={()=>setMuted(m=>!m)}><span>{muted?<IFeedVolumeMute size={28}/>:<IVol size={28}/>}</span>{labels&&<small>{muted?"已静音":"静音"}</small>}</button>
   </>;
-  const chooseRate = (value:number) => { playerHaptic("tap");setSpeedLock(false);setRate(value); };
+  const chooseRate = (value:number) => { setSpeedLock(null);setRate(value); };
   const panelContent=panel && panel!=="speed" && <><header className="legacy-panel-heading"><h2>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",cache:"缓存选集",more:"更多播放选项"}[panel]}</h2><button aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
     {panel === "more" ? <div className="hg-more-menu">
+      <div className="hg-more-rate-group"><PlaybackRateSlider rate={rate} onRate={chooseRate}/></div>
       <div className="hg-more-media-actions" role="group" aria-label="媒体操作">{mediaActions(true)}</div>
-      <div className="hg-more-rate-group" role="group" aria-label="播放速度">
-        <span>播放速度</span>
-        <div className="hg-speed-choices hg-more-rates">{PLAYBACK_RATES.map(value=><button type="button" key={value} aria-pressed={value===rate} onClick={()=>chooseRate(value)}>{value}×</button>)}</div>
-      </div>
       <div className="hg-more-shortcuts">
-        {!muted&&<button type="button" onClick={()=>setMuted(true)}>静音</button>}
-        {panels.cache&&<button onClick={()=>setPanel("cache")}><IGrid size={18}/>缓存选集</button>}
         {(onOpenDetail || panels.detail) && <button onClick={showDetails}><IList size={18}/>作品详情</button>}
         {panels.playback && <button onClick={()=>setPanel("playback")}><ISettings size={18}/>画质与线路</button>}
+        {panels.cache&&<button onClick={()=>setPanel("cache")}><IGrid size={18}/>缓存选集</button>}
+        <button onClick={()=>{setPanel(null);void togglePip();}}><IPip size={18}/>画中画</button>
+        <button onClick={()=>{setPanel(null);lockControls();}}><ILockF size={18}/>锁定播放控制</button>
+        {onBack&&<button onClick={onBack}><IBack size={18}/>退出播放</button>}
         {panels.comments && <button onClick={()=>setPanel("comments")}><ICommentF size={18}/>评论</button>}
       </div>
-      <button onClick={()=>{setPanel(null);void togglePip();}}><IPip size={19}/>画中画</button>
-      <button onClick={()=>{setPanel(null);lockControls();}}><ILockF size={18}/>锁定播放控制</button>
-      <details><summary>操作说明</summary><p>{isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "竖屏或 Duo 内屏：单击播放/暂停、双击切换沉浸 · 其他横屏：单击显隐控件、双击播放/暂停 · 拖动进度条定位 · 长按临时倍速 · 双指缩放画面"}</p></details>
-      {onBack&&<button onClick={onBack}><IBack size={19}/>退出播放</button>}
+      <details><summary>操作说明</summary><p>{isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "竖屏：单击播放/暂停、双击切换沉浸 · 横屏：中间单击显隐、双击播放/暂停，左右双击各跳 10 秒 · 拖动进度条定位 · 长按临时倍速 · 双指缩放画面"}</p></details>
     </div> : panels[panel]}
     {panel==="playback"&&media?.playback.subtitles?.some(t=>t.format==="vtt")&&<label className="flex flex-col gap-2 mt-4">字幕<select aria-label="字幕" value={subtitle} onChange={e=>{const n=Number(e.target.value);setSubtitle(n);const v=videoRef.current?.el();if(v)Array.from(v.textTracks).forEach((t,i)=>{t.mode=i===n?"showing":"disabled";});}}><option value={-1}>字幕关闭</option>{media.playback.subtitles.filter(t=>t.format==="vtt").map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</select></label>}
   </div></>;
@@ -451,9 +497,9 @@ export default function Feed({media, position, active=true, viewActive=active, n
     if (g?.mode === "detail") detailSwipe?.finish(false);
     if (holdRef.current) {
       holdRef.current = false;
-      setHoldSpeed(false);
+      setHoldRate(null);
     }
-    lockArmedRef.current = false;
+    showSpeedAction(null);
   };
 
   const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -526,10 +572,13 @@ export default function Feed({media, position, active=true, viewActive=active, n
         if (!activeRef.current || !cur || cur.mode !== "idle" || pinchRef.current) return;
         clearTapTimer();
         cur.mode = "hold";
+        document.dispatchEvent(new Event("hg:playback-gesture-claimed"));
         holdRef.current = true;
-        setHoldSpeed(true);
-        lockArmedRef.current = false;
-        playerHaptic("tap");
+        const center=speedLock??store.lastHoldRate.current;
+        holdTune.current={lane:0,startRate:center,rate:center};
+        setHoldRate(center);
+        showSpeedAction(null);
+        playerHaptic("keyTick");
       }, 380) as unknown as number,
     };
     gesture.current = g;
@@ -547,9 +596,15 @@ export default function Feed({media, position, active=true, viewActive=active, n
     const dx = rawDx;
     const dy = rawDy;
 
-    /* 长按中：上滑 64px 进入「松开即锁定」 */
+    /* 水平从记忆档位逐级切换；转为纵向手势时保留选中的倍速。 */
     if (g.mode === "hold") {
-      lockArmedRef.current = g.startY - e.clientY > 64;
+      const tune=holdTune.current;
+      if(!speedHoldAction.current)tune.lane=speedHoldLane(e.clientX-g.startX,tune.lane,e.clientY-g.startY,tune.startRate);
+      const selected=speedHoldRate(tune.lane,tune.startRate), changed=selected!==tune.rate;
+      const next=speedHoldCrossing(speedLock!==null,e.clientY-g.startY,speedHoldAction.current,tune.lane!==0||selected!==tune.startRate);
+      if(changed){tune.rate=selected;setHoldRate(selected);}
+      showSpeedAction(next.action);
+      if(next.pulse||changed)playerHaptic("keyTick");
       return;
     }
 
@@ -585,12 +640,13 @@ export default function Feed({media, position, active=true, viewActive=active, n
 
     if (g.mode === "hold") {
       holdRef.current = false;
-      setHoldSpeed(false);
-      if (!cancelled) playerHaptic("tap");
-      if (!cancelled && lockArmedRef.current && !speedLock) {
-        setSpeedLock(true);
+      setHoldRate(null);
+      if (!cancelled) {
+        const rate = holdTune.current.rate;
+        store.lastHoldRate.current = rate;
+        if (speedHoldAction.current) setSpeedLock(speedHoldAction.current==="lock"?rate:null);
       }
-      lockArmedRef.current = false;
+      showSpeedAction(null);
       return;
     }
     if (g.mode === "detail") {
@@ -608,7 +664,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
     }
     if (cancelled || !active || g.mode !== "idle") return;
     const moveDist = e ? Math.hypot(e.clientX - g.x, e.clientY - g.y) : 0;
-    if (Date.now() - g.t < 260 && moveDist < 16) tapVideo();
+    if (Date.now() - g.t < 260 && moveDist < 16) tapVideo(e?.clientX);
   };
 
   useEffect(() => {
@@ -649,10 +705,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
 
   const togglePip = async () => {
     try {
-      const v = videoRef.current?.el();
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (v && document.pictureInPictureEnabled) await v.requestPictureInPicture();
-      else toast("当前环境不支持画中画", "info");
+      if(!await toggleVideoPictureInPicture(videoRef.current?.el()))toast("当前环境不支持画中画", "info");
     } catch { toast("画中画开启失败", "info"); }
   };
 
@@ -736,7 +789,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
                       onTime={onTimeTick}
                       onDuration={onDurationTick}
                       onSize={(w, h) => setVsize({ w, h })}
-                      onPlaying={() => { setPhase('playing'); setErr(""); onPlaying?.(); }}
+                      onPlaying={() => { firstPlayingAt.current??=performance.now(); setPhase('playing'); setErr(""); onPlaying?.(); }}
                       onPause={() => { setPhase('paused'); onStopped?.(); }}
                       onWaiting={() => { setPhase('loading'); onWaiting?.(); }}
                       onEnded={() => { setPhase("paused"); onEnded?.(); }} onBuffered={setBuffered}
@@ -747,15 +800,15 @@ export default function Feed({media, position, active=true, viewActive=active, n
                   </div>
 
                   {/* 暂停 / 缓冲 / 报错恢复 */}
-                  {paused && !err && (!panel || panel==="speed") && (
+                  {(!isDesktop && vpLandscape ? !clean && !waiting : paused) && !controlsLocked && !err && !holdSpeed && (!panel || panel==="speed") && (
                     <div className="absolute inset-0 z-10 grid place-items-center pointer-events-none">
-                      <button aria-label="播放" onClick={()=>{clearTapTimer();videoRef.current?.play();}} className="hg-resume-glass pointer-events-auto w-[66px] h-[66px] rounded-full flex items-center justify-center backdrop-blur-md"
-                        style={store.platform === "ios" ? undefined : { background: "rgba(0,0,0,.55)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.12)" }}>
-                        <IPlayF size={28} className="hg-ink ml-0.5" />
+                      <button ref={pauseAnchor} type="button" aria-label={paused?"播放":"暂停"} aria-hidden={!!cachePrompt||undefined} style={{...(store.platform === "ios" ? {} : { background: "rgba(0,0,0,.55)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.12)" }), visibility:cachePrompt?"hidden":undefined}} onClick={tapCenterButton} className="hg-resume-glass pointer-events-auto w-[66px] h-[66px] rounded-full flex items-center justify-center backdrop-blur-md">
+                        {paused?<IPlayF size={28} className="hg-ink ml-0.5"/>:<IPauseF size={26} className="hg-ink"/>}
                       </button>
-                      {!isDesktop && !vpLandscape && <button type="button" className="hg-rotate-screen" disabled={rotating} onClick={()=>void enterFs()}><IRotate size={15}/>旋转屏幕</button>}
+                      {paused && !isDesktop && !vpLandscape && !cachePrompt && <button type="button" className="hg-rotate-screen" disabled={rotating} onClick={()=>void enterFs()}><IRotate size={15}/>旋转屏幕</button>}
                     </div>
                   )}
+                  {!isDesktop && vpLandscape && jumpCue && !panel && <div role="status" className="hg-landscape-jump" data-side={jumpCue.side}>{jumpCue.side==="left"?"−":"+"}{jumpCue.seconds} 秒</div>}
                   {waiting && !err && !paused && (
                     <div role="status" aria-label="正在加载视频" className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none"><div className="w-9 h-9 spinner" /></div>
                   )}
@@ -775,21 +828,23 @@ export default function Feed({media, position, active=true, viewActive=active, n
                   {/* Keep speed feedback at the top, out of the center of the picture. */}
                   {!isDesktop && (!clean || holdSpeed) && (holdSpeed || speedLock) && (
                     <button type="button"
-                      aria-label={holdSpeed?"临时倍速中":"解除倍速锁定"}
+                      data-speed-badge={speedBadgeLocked?"locked":"temporary"}
+                      aria-label={speedBadgeLocked?(holdSpeed?"倍速已锁定":"解除倍速锁定"):"临时倍速中"}
                       tabIndex={holdSpeed?-1:0}
                       onClick={() => {
-                        if (!holdSpeed && speedLock) { playerHaptic("tap"); setSpeedLock(false); }
+                        if (!holdSpeed && speedLock) setSpeedLock(null);
                       }}
-                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3 h-7 rounded-full backdrop-blur-md text-[12px] font-bold ${holdSpeed ? "pointer-events-none hg-chip hg-gold" : "bg-primary text-on-primary pressable"}`}
-                      style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 54px)" }}>
-                      {holdSpeed?<IBoltF size={12}/>:<ILockF size={12}/>}
+                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3 h-7 rounded-full backdrop-blur-md text-[12px] font-bold ${holdSpeed ? "pointer-events-none" : "pressable"} ${speedBadgeLocked ? holdSpeed ? "bg-primary text-on-primary" : "hg-speed-badge-resting" : "hg-chip hg-gold"}`}
+                      style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 54px)", transition:"none" }}>
+                      {speedBadgeLocked?<ILockF size={12}/>:<IBoltF size={12}/>}
                       {effRate}×
                     </button>
                   )}
 
-                  {/* 移动端：沉浸全屏控制栏（清屏 clean 模式下隐藏，双击屏幕可呼出/隐藏） */}
+                  {/* 移动端全屏控件与亮画面衬底一起显隐。 */}
                   {!isDesktop && fs && !clean && !controlsLocked && (!panel || panel === "speed") && (
                     <>
+                      {vpLandscape && <div className="hg-fs-edge-shade" aria-hidden="true"/>}
                       <SidePlaybackLock locked={false} onToggle={lockControls}/>
                       <div className="hg-fs-menu-actions">
                         {panels.episodes && <button type="button" aria-label="选集" onClick={()=>setPanel("episodes")}><IList size={21}/></button>}
@@ -820,7 +875,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
                         <span className="shrink-0 text-[11.5px] font-semibold hg-ink-2 tabular-nums">{fmtTime(time)}</span>
                         <button
                           aria-label={`播放速度 ${rate} 倍`} aria-haspopup="dialog"
-                          onClick={()=>setPanel("more")}
+                          onClick={e=>openSpeed(e.currentTarget)}
                           className={`ml-auto shrink-0 flex items-center gap-1 px-2.5 h-8 rounded-full text-[12px] font-bold pressable ${effRate !== 1 ? "bg-primary text-on-primary" : "hg-chip hg-ink-2"}`}>
                           <IBoltF size={12} />{effRate}x
                         </button>
@@ -905,8 +960,8 @@ export default function Feed({media, position, active=true, viewActive=active, n
                     {watchFeed && <button aria-label="更多" onClick={()=>setPanel("more")}><IMore size={22}/></button>}
                   </div>
                 </header>
-                <div className="hg-preview-actions">{mediaActions(false)}
-                  {cachePrompt&&<CacheQuickMenu prompt={cachePrompt} choice={cacheChoice} menuRef={cacheMenuRef}/>}
+                <div className="hg-preview-actions" data-cache-menu-open={!!cachePrompt||undefined}>{mediaActions(false)}
+                  {cachePrompt&&<CacheQuickMenu prompt={cachePrompt} choice={cacheChoice} menuRef={cacheMenuRef} pauseAnchor={paused?pauseAnchor:undefined}/>}
                 </div>
                 <div className="hg-preview-copy" ref={copyRef}><h1 title={title}>{title}</h1><div className="hg-preview-meta"><span>{author}</span>{episodeNumber!==undefined && episodeCount!==1 && <span className="hg-preview-episode">第 {episodeNumber} 集{watchFeed && episodeCount ? ` / 共 ${episodeCount} 集` : ""}</span>}{score!==undefined&&<strong>评分 {score.toFixed(1)}</strong>}</div>{(preview || description) && <button onClick={showDetails} className="hg-preview-synopsis"><span>{description || "发现下一部值得看的故事"}</span><b>展开</b></button>}</div>
                 <div className="hg-preview-footer">{showWorkLink && <button className="hg-preview-watch" onClick={showDetails}><IPlayF size={17}/><span>观看完整作品{episodeCount ? ` · 共 ${episodeCount} 集` : ""}</span><IChevR size={20}/></button>}
@@ -941,7 +996,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
           onRate={(r) => { chooseRate(r); videoRef.current?.rate(r); }}
           onMute={() => setMuted((m) => !m)}
           onVolume={(v) => setVolume(v)}
-          favorite={favorite} onFavorite={onFavorite?()=>{playerHaptic("tap");onFavorite();}:undefined}
+          favorite={favorite} onFavorite={onFavorite?()=>{playerHaptic("sharp");onFavorite();}:undefined}
           onPip={togglePip}
           onLock={lockControls}
           onTheater={undefined}
@@ -953,13 +1008,8 @@ export default function Feed({media, position, active=true, viewActive=active, n
 
       {panel === "speed" && active && createPortal(
         <div className="hg-speed-layer" onClick={closeSpeed}>
-          <div ref={speedOptions} className="hg-speed-popover" style={speedPosition} role="dialog" aria-label="播放速度" onClick={e=>e.stopPropagation()}>
-            <div className="hg-speed-title">播放速度<span>{rate}×</span></div>
-            <div className="hg-speed-choices">
-              {PLAYBACK_RATES.map(v=><button key={v} aria-pressed={v===rate} onClick={()=>{chooseRate(v);closeSpeed();}}>
-                {v}× {v===rate && <ICheck size={13} aria-hidden="true"/>}
-              </button>)}
-            </div>
+          <div ref={speedOptions} className="hg-speed-popover" style={speedPosition} role="dialog" aria-modal="true" aria-label="播放速度" onClick={e=>e.stopPropagation()}>
+            <PlaybackRateSlider rate={rate} onRate={chooseRate}/>
           </div>
         </div>, document.body)}
       {isDesktop ? <div className={`desktop-dock-panel ${panel && panel!=="speed" ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></div> : fs ? (panel && panel!=="speed" && active && <div className="hg-fs-panel-layer">

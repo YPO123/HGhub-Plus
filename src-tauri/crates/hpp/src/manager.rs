@@ -786,10 +786,10 @@ impl PluginManager {
     pub(crate) async fn migration_plugins(&self) -> Result<Value> {
         let current=self.plugins.read().await.values().cloned().collect::<Vec<_>>();
         let mut rows=Vec::new();
-        for entry in current.into_iter().take(160) {
+        for entry in current {
             let p=entry.lock().await;
             let id=&p.entry.meta.id;
-            let Some(hash)=self.migration_hash(id).await else {continue;};
+            let hash=self.migration_hash(id).await.ok_or_else(||PluginError::invalid(format!("无法读取插件 {id}，未生成不完整的备份")))?;
             let url=p.entry.origin.as_ref().map(|o|o.location.as_str()).filter(|u|distribution::migration_https(u));
             rows.push(json!({"id":id,"name":p.entry.meta.name,"hash":hash,"enabled":p.entry.enabled,"url":url}));
         }
@@ -852,7 +852,7 @@ impl PluginManager {
         Ok(json!({"restored":restored,"skipped":skipped}))
     }
     pub(crate) fn migration_restore_subscriptions(&self,value:&Value)->Result<Value>{
-        let list=value.as_array().filter(|items|items.len()<=80).ok_or_else(||PluginError::invalid("订阅清单格式无效"))?;
+        let list=value.as_array().filter(|items|items.len()<=100_000).ok_or_else(||PluginError::invalid("订阅清单格式无效"))?;
         let mut restored=0;
         for sub in list {
             let Some(location)=sub["location"].as_str().filter(|s|s.len()<=1024) else {continue;};

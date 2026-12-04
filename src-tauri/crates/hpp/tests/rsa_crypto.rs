@@ -1,15 +1,15 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hghub_hpp::PluginManager;
+use once_cell::sync::Lazy;
 use rsa::{
     pkcs1::{EncodeRsaPublicKey, RsaPublicKeyRef, UintRef},
-    pkcs8::{DecodePrivateKey, EncodePublicKey, LineEnding},
+    pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding},
     PrivateKey,
 };
 use serde_json::{json, Value};
 
-// Generated solely for these tests with Node's crypto.generateKeyPairSync.
-// This public fixture is never an application key or credential.
-const PRIVATE_KEY: &str = include_str!("fixtures/rsa-test-only.pem.txt");
+// A fresh in-memory key per test process; no private key is committed.
+static TEST_KEY: Lazy<PrivateKey> = Lazy::new(|| PrivateKey::new(&mut rand_test::rng(), 2048).unwrap());
 const SOURCE: &str = r#"
 export const meta={id:'fixture.rsa',name:'RSA contract',version:'1.0.0',protocol:1,
   requires:[{type:'api',name:'crypto.rsaEncrypt'}]};
@@ -62,7 +62,7 @@ async fn rsa_pem_padding_boundaries_and_randomness_through_quickjs() {
             .status,
         "ready"
     );
-    let private = PrivateKey::from_pkcs8_pem(PRIVATE_KEY).unwrap();
+    let private = &*TEST_KEY;
     let public = private.to_public_key();
     for pem in [
         public.to_public_key_pem(LineEnding::LF).unwrap(),
@@ -110,9 +110,7 @@ async fn rsa_invalid_inputs_and_unknown_requirements_are_rejected() {
             .status,
         "ready"
     );
-    let pem = PrivateKey::from_pkcs8_pem(PRIVATE_KEY)
-        .unwrap()
-        .to_public_key()
+    let pem = TEST_KEY.to_public_key()
         .to_public_key_pem(LineEnding::LF)
         .unwrap();
     for params in [
@@ -123,7 +121,7 @@ async fn rsa_invalid_inputs_and_unknown_requirements_are_rejected() {
         json!({"publicKey":pem,"padding":1}),
         json!({"publicKey":17,"padding":"pkcs1"}),
         json!({"publicKey":"broken pem","padding":"pkcs1"}),
-        json!({"publicKey":PRIVATE_KEY,"padding":"pkcs1"}),
+        json!({"publicKey":TEST_KEY.to_pkcs8_pem(LineEnding::LF).unwrap().as_str(),"padding":"pkcs1"}),
         json!({"publicKey":pem.replace("MIIB", "!!!!"),"padding":"pkcs1"}),
     ] {
         assert_eq!(

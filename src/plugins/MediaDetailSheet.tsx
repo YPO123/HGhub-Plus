@@ -82,7 +82,7 @@ export default function MediaDetailSheet({ item, poster, download, heroNote, sou
   }, [modal]);
   const startSwipe=(x:number,y:number,id:number,target:EventTarget|null)=>{
     if(!modal || closingNow.current || !(dismissByRightSwipe || dismissByDownSwipe) ||
-       (target instanceof Element && target.closest("button,a,input,select,textarea,summary"))) return;
+       (target instanceof Element && target.closest("button,a,input,select,textarea,summary,.hg-related-rail"))) return;
     closeSwipe.current={x,y,id,at:performance.now(),fromTop:(scrollRef.current?.scrollTop ?? 0)<=1};
   };
   const moveSwipe=(x:number,y:number,id:number,event?:TouchEvent)=>{
@@ -142,7 +142,7 @@ export default function MediaDetailSheet({ item, poster, download, heroNote, sou
       <div className="hg-sheet-handle"/>
       <header className="hg-detail-heading"><div className="hg-detail-leading"><button type="button" className="hg-detail-back" aria-label="返回" onClick={()=>requestClose()}>{swipeMotion==="open"?<IBack size={23}/>:<IChevronDown size={23}/>}</button><h2 id={`${panelId}-detail-title`} tabIndex={-1}>作品详情</h2></div><div className="hg-detail-actions">
         {cachePanel&&<button type="button" data-detail-action="cache" aria-label="缓存选集" aria-expanded={cacheOpen} onClick={()=>{setFeedbackOpen(false);setCacheOpen(v=>!v);}}><IDownload size={22}/></button>}
-        <button data-detail-action="favorite" aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} onClick={()=>{playerHaptic("tap");onFavorite();}} disabled={!item}>{favorite ? <IStarF size={23}/> : <IStar size={23}/>}</button>
+        <button data-detail-action="favorite" aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} onClick={()=>{playerHaptic("sharp");onFavorite();}} disabled={!item}>{favorite ? <IStarF size={23}/> : <IStar size={23}/>}</button>
         <div className="hg-feedback-anchor" ref={feedbackAnchor}>
           <button type="button" ref={feedbackButton} aria-label="不喜欢" aria-expanded={feedbackOpen} aria-controls={feedbackOpen?panelId:undefined}
             data-marked={feedback.source||feedback.type||undefined} disabled={!item} onClick={()=>{setFeedbackNotice("");setFeedbackOpen(v=>!v);}}><IThumbDown size={22}/></button>

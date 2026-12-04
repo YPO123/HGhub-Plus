@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import Hls from "hls.js";
 import workerPath from 'hls.js/dist/hls.worker.js?url';
+import { pictureInPictureEvents, videoInPictureInPicture } from "../privacyMode";
 import { containedVideoRect } from "./videoEdgeFill";
 import { hlsPlaybackPath } from '../plugins/mediaCapabilities';
 import { playbackTiming } from '../plugins/playbackTiming';
@@ -112,12 +113,12 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
   latest.current=props;
   const play=()=>{
     const v=ref.current;
-    if(!v || !latest.current.active || document.hidden)return;
+    if(!v || !latest.current.active || (document.hidden&&!videoInPictureInPicture(v)))return;
     wantsPlay.current=true;
     const attempt=++playAttempt.current, sessionId=latest.current.media.sessionId;
     if(v.paused || v.readyState<3)latest.current.onWaiting();
     void v.play().catch((error:unknown)=>{
-      if(attempt!==playAttempt.current || sessionId!==latest.current.media.sessionId || !latest.current.active || document.hidden)return;
+      if(attempt!==playAttempt.current || sessionId!==latest.current.media.sessionId || !latest.current.active || (document.hidden&&!videoInPictureInPicture(v)))return;
       const name=(error as {name?:string})?.name;
       if(name==='AbortError')return; // Source changes and pause interrupt pending play promises.
       if(name==='NotAllowedError'){wantsPlay.current=false;latest.current.onPause();}
@@ -136,16 +137,16 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     playAttempt.current++;wantsPlay.current=latest.current.autoPlay!==false;
     const started=performance.now(); let firstFrame: number | undefined;
     const p=latest.current;
-    let ended=false, previousTime=v.currentTime;
-    const finish=()=>{if(!disposed&&!ended){ended=true;latest.current.onEnded?.();}};
-    const timeUpdate=()=>{
-      const time=v.currentTime, advanced=time>previousTime+.01;
-      if(time<previousTime-.5)ended=false;
-      previousTime=time;
-      if(advanced&&wantsPlay.current&&latest.current.active&&!document.hidden&&!v.seeking&&Number.isFinite(v.duration)&&v.duration>0&&time>=v.duration-.3)finish();
+    let ended=false, hasPlayed=false;
+    const finish=()=>{
+      // A seek or a restored position near the tail is not an actual end-of-media.
+      if(disposed||ended||!hasPlayed||!v.ended||!Number.isFinite(v.duration)||v.duration<=0||
+        v.currentTime<v.duration-.25)return;
+      ended=true;latest.current.onEnded?.();
     };
+    const seeked=()=>{if(!v.ended)ended=false;};
     const activity=(playing:boolean)=>p.checkOnly?undefined:void pluginCommand("media.activity",{sessionId:p.media.sessionId,version:p.media.version,playing}).then(()=>{if(!playing)window.dispatchEvent(new Event("hpp.playback.idle"));}).catch(()=>{});
-    let nativeFallback=false, hasPlayed=false, stallTimer:number|undefined;
+    let nativeFallback=false, stallTimer:number|undefined;
     const clearStall=()=>{window.clearTimeout(stallTimer);stallTimer=undefined;};
     const watchStall=()=>{
       if(!hasPlayed||stallTimer!==undefined||!latest.current.onSustainedStall||!Number.isFinite(v.duration)||v.seeking||document.hidden)return;
@@ -177,16 +178,21 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
       const reasons:Record<number,string>={2:"读取视频失败（网络）",3:"视频解码失败",4:"设备不支持此播放格式"};
       fail(reasons[v.error?.code??0]||"播放器无法加载此线路");
     };
-    const metadata=()=>{const target=fallbackTime||p.position;if(target>0&&Number.isFinite(v.duration)){v.currentTime=Math.min(target,Math.max(0,v.duration-.15));previousTime=v.currentTime;}if(latest.current.active&&wantsPlay.current)play();};
-    const seeked=()=>{previousTime=v.currentTime;};
+    const metadata=()=>{const target=fallbackTime||p.position;if(target>0&&Number.isFinite(v.duration)&&target<v.duration){v.currentTime=target;}if(latest.current.active&&wantsPlay.current)play();};
     const playing=()=>{if(!disposed){hasPlayed=true;clearStall();activity(true);latest.current.onPlaying();}};
     const paused=()=>{if(!disposed&&v.paused){clearStall();activity(false);latest.current.onTime(v.currentTime);if(!v.ended){if(wantsPlay.current&&latest.current.active&&v.readyState<3)latest.current.onWaiting();else latest.current.onPause();}}};
     const visibility=()=>{
-      if(document.hidden){resume=!v.paused||(wantsPlay.current&&v.readyState<3);clearStall();v.pause();hls.current?.stopLoad();}
-      else if(resume){resume=false;if(latest.current.active&&wantsPlay.current){hls.current?.startLoad(v.currentTime);play();}}
+      if(document.hidden&&(!latest.current.active||!videoInPictureInPicture(v))){
+        resume=resume||!v.paused||(wantsPlay.current&&v.readyState<3);
+        clearStall();v.pause();hls.current?.stopLoad();
+      }else if(resume){
+        resume=false;if(latest.current.active&&wantsPlay.current){hls.current?.startLoad(v.currentTime);play();}
+      }
     };
+    const presentationChanged=()=>{if(document.hidden&&latest.current.active)visibility();};
+    for(const event of pictureInPictureEvents)v.addEventListener(event,presentationChanged);
     v.muted=p.muted;v.volume=p.volume;v.playbackRate=p.rate;
-    v.addEventListener("loadedmetadata",metadata);v.addEventListener("error",nativeError);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",timeUpdate);v.addEventListener("seeked",seeked);v.addEventListener("seeking",clearStall);v.addEventListener("waiting",watchStall);document.addEventListener("visibilitychange",visibility);
+    v.addEventListener("loadedmetadata",metadata);v.addEventListener("error",nativeError);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",finish);v.addEventListener("seeked",seeked);v.addEventListener("seeking",clearStall);v.addEventListener("waiting",watchStall);document.addEventListener("visibilitychange",visibility);
     if(p.media.format==="hls"&&hlsPlaybackPath(v)==="mse"){
       const engine=new Hls({enableWorker:true,workerPath,startLevel:-1,capLevelToPlayerSize:!p.checkOnly,autoStartLoad:p.active&&!document.hidden,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
       hls.current=engine;engine.loadSource(p.media.url);engine.attachMedia(v);
@@ -201,10 +207,10 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     if(!p.checkOnly && v.requestVideoFrameCallback)firstFrame=v.requestVideoFrameCallback(()=>{if(!disposed){playbackTiming(p.media.sessionId,'first-frame',started);if(p.media.requestedAt!==undefined)playbackTiming(p.media.sessionId,'intent-to-first-frame',p.media.requestedAt);}});
     const expiry=p.media.playback.expiresAt;
     const timer=expiry?window.setTimeout(()=>fail("播放地址已过期"),Math.max(1000,Math.min(2_147_483_647,expiry-Date.now()-5000))):undefined;
-    return()=>{disposed=true;playAttempt.current++;clearStall();if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("error",nativeError);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",timeUpdate);v.removeEventListener("seeked",seeked);v.removeEventListener("seeking",clearStall);v.removeEventListener("waiting",watchStall);hls.current?.destroy();hls.current=null;v.pause();v.removeAttribute("src");v.load();};
+    return()=>{disposed=true;playAttempt.current++;clearStall();if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);for(const event of pictureInPictureEvents)v.removeEventListener(event,presentationChanged);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("error",nativeError);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",finish);v.removeEventListener("seeked",seeked);v.removeEventListener("seeking",clearStall);v.removeEventListener("waiting",watchStall);hls.current?.destroy();hls.current=null;v.pause();v.removeAttribute("src");v.load();};
   },[props.media.sessionId,props.media.version]);
   useEffect(()=>{const v=ref.current;if(v){v.muted=props.muted;v.volume=props.volume;v.playbackRate=props.rate;}},[props.muted,props.volume,props.rate]);
-  useEffect(()=>{if(!props.active||document.hidden){ref.current?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(ref.current?.currentTime||props.position);},[props.active,props.media.sessionId,props.media.version]);
+  useEffect(()=>{const v=ref.current;if(!props.active||(document.hidden&&!videoInPictureInPicture(v))){v?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(v?.currentTime||props.position);},[props.active,props.media.sessionId,props.media.version]);
   const dimensions=()=>{const v=ref.current!;if(Number.isFinite(v.duration))latest.current.onDuration(v.duration);if(v.videoWidth)latest.current.onSize(v.videoWidth,v.videoHeight);};
   const buffered=(v:HTMLVideoElement)=>{props.onBuffered(v.duration&&v.buffered.length?v.buffered.end(v.buffered.length-1)/v.duration:0);let ahead=0;for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime+.1&&v.buffered.end(i)>v.currentTime)ahead=v.buffered.end(i)-v.currentTime;props.onBuffer?.(ahead);};
   return <div className={`absolute inset-0 overflow-hidden ${props.showAmbientBackdrop ? "" : "bg-black"}`} onClick={props.onClick}>

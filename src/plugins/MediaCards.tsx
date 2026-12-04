@@ -10,10 +10,10 @@ export default function MediaCards({ pluginId, items, open, landscape=false }: {
   })}</div>;
 }
 
-export function RowCard({ v, onOpen, pluginId }: { v: MediaItem; onOpen: () => void; pluginId: string }) {
+export function RowCard({ v, onOpen, pluginId, cardWidth }: { v: MediaItem; onOpen: () => void; pluginId: string; cardWidth?: number }) {
   const plays = formatPlayCount(v.stats?.plays);
   return (
-    <button onClick={onOpen} className="legacy-row-card w-[104px] shrink-0 text-left snap-start pressable group">
+    <button onClick={onOpen} style={cardWidth ? { flex: `0 0 ${cardWidth}px`, width: cardWidth, minWidth: 0 } : undefined} className="legacy-row-card w-[104px] shrink-0 text-left snap-start pressable group">
       <div className="relative w-full rounded-(--r-sm) overflow-hidden bg-s1 elev-1" style={{ paddingTop: "133%" }}>
         <CollectionPoster pluginId={pluginId} mediaId={v.id} title={v.title} asset={v.cover} episodeId={v.entryEpisodeId} mediaType={v.type}/>
         <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/75 to-transparent" />
@@ -29,4 +29,4 @@ export function RowCard({ v, onOpen, pluginId }: { v: MediaItem; onOpen: () => v
 }
 
 
-export function MediaRow({pluginId,items,open}:{pluginId:string;items:MediaItem[];open:(item:MediaItem)=>void}) {return <>{items.map(item=><RowCard key={item.id} v={item} pluginId={pluginId} onOpen={()=>open(item)}/>)}</>;}
+export function MediaRow({pluginId,items,open,cardWidth}:{pluginId:string;items:MediaItem[];open:(item:MediaItem)=>void;cardWidth?:number}) {return <>{items.map(item=><RowCard key={item.id} v={item} pluginId={pluginId} cardWidth={cardWidth} onOpen={()=>open(item)}/>)}</>;}

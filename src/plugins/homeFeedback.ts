@@ -1,4 +1,5 @@
 import type { MediaItem, MediaType } from "./protocol";
+import { importedHomeWeights } from "./migrationWeights";
 import { normalizeHomeTags } from "./homeRecommendations";
 
 type Scope = "source" | "type";
@@ -40,7 +41,7 @@ export function setHomeFeedback(pluginId:string,mediaId:string,scope:Scope,tags:
   return true;
 }
 export function homeDislikes() {
-  const source=new Map<string,number>(), tags=new Map<string,Map<string,number>>();
+  const {source,tags}=importedHomeWeights(1);
   for(const row of readRows()) {
     if(row.scope==="source") {source.set(row.pluginId,(source.get(row.pluginId) ?? 0)+1);continue;}
     const labels=normalizeHomeTags(row.tags);
@@ -67,4 +68,29 @@ export function recordHomeSourceExposure(pluginId:string,mediaId:string) {
 }
 export function homeSourceExposures() {
   return new Map(readExposures().map(([id,seen])=>[id,seen.length]));
+}
+
+// A quick skip is local, temporary, and counted once per work. It is not an explicit dislike.
+const SKIP_TTL=2*86_400_000;
+type QuickSkip=[pluginId:string,mediaId:string,at:number];
+function quickSkipRows(green:boolean,now:number):QuickSkip[] {
+  try {
+    const value=JSON.parse(localStorage.getItem(green?"hpp.home.quick-skip.green":"hpp.home.quick-skip.v1") || "[]");
+    return Array.isArray(value)?value.filter((r):r is QuickSkip=>Array.isArray(r)&&typeof r[0]==="string"&&typeof r[1]==="string"&&Number.isFinite(r[2])&&r[2]<=now&&now-r[2]<SKIP_TTL):[];
+  } catch {return [];}
+}
+export function recordHomeQuickSkip(pluginId:string,mediaId:string,green:boolean,now=Date.now()) {
+  const rows=quickSkipRows(green,now).filter(r=>r[0]!==pluginId||r[1]!==mediaId);
+  rows.push([pluginId,mediaId,now]);
+  try {localStorage.setItem(green?"hpp.home.quick-skip.green":"hpp.home.quick-skip.v1",JSON.stringify(rows.slice(-300)));} catch {return;}
+  globalThis.window?.dispatchEvent(new Event(HOME_FEEDBACK_CHANGED));
+}
+export function homeQuickSkips(green:boolean,now=Date.now()) {
+  const source=new Map<string,number>(),works=new Map<string,number>();
+  for(const [pluginId,mediaId,at] of quickSkipRows(green,now)){
+    const strength=1-(now-at)/SKIP_TTL;
+    works.set(JSON.stringify([pluginId,mediaId]),.12*strength);
+    source.set(pluginId,Math.min(.08,(source.get(pluginId)??0)+.015*strength));
+  }
+  return {source,works};
 }
