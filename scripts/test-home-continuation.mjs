@@ -197,3 +197,32 @@ for(const [stored,expected] of [
   assert.equal(readPreferences().duoOuterForceFill,expected,stored??'fresh install');
 }
 console.log('Duo: forced fill defaults on; saved false survives reopening.');
+
+const a2={...visit,episodeId:'ep-2',positionSec:98.6,ended:true};
+const otherProvider={...a2,pluginId:'other'};
+const visits=watch.appendPlaybackVisit(watch.appendPlaybackVisit([visit],{...visit,positionSec:42}),a2);
+assert.deepEqual(visits,[{...visit,positionSec:42},a2],'update adjacent duplicate only, two episodes stay distinct');
+assert.equal(watch.samePlaybackVisit(a2,otherProvider),false,'providers cannot share a history identity');
+const rec={...visit,item:{id:'recommended',title:'Recommendation'},episodeId:'ep-9'};
+const rec2={...rec,item:{id:'recommended-2',title:'Recommendation 2'}};
+const stitched=watch.splicePlaybackTrail([visit,rec,rec2],0,1,visits,watch.samePlaybackVisit);
+assert.deepEqual(stitched,{queue:[...visits,rec,rec2],index:2},'forward candidates keep their identity, anchor replaced by exact route history');
+assert.deepEqual(watch.splicePlaybackTrail([rec,rec2],0,0,visits,watch.samePlaybackVisit),{queue:[...visits,rec,rec2],index:2});
+assert.deepEqual(watch.splicePlaybackTrail([otherProvider,rec],0,1,visits,watch.samePlaybackVisit).queue,[otherProvider,...visits,rec]);
+assert.equal(watch.homeVisitPosition(99.9,100,true),99.8,'naturally ended visit uses a resumable final frame');
+assert.equal(watch.homeVisitPosition(64.5,100,false),64.5,'unfinished visit keeps exact position');
+watch.rememberHomeResume({...a2,cachedId:'only-in-this-session'});
+assert.equal(watch.readHomeResume().cachedId,undefined);
+console.log("Playback trail: exact provider/episode identity, multiple ordered visits and stable forward recommendations; local archive ID stays out of storage.");
+
+const localTrail=watch.movePlaybackTrail([visit,a2],[],rec,-1,()=>true);
+assert.equal(localTrail.visit,a2);
+const localTrailBackAgain=watch.movePlaybackTrail(localTrail.back,localTrail.forward,a2,-1,()=>true);
+assert.equal(localTrailBackAgain.visit,visit);
+assert.deepEqual(localTrailBackAgain.forward,[a2,rec]);
+const localTrailForward=watch.movePlaybackTrail(localTrailBackAgain.back,localTrailBackAgain.forward,visit,1,()=>true);
+assert.equal(localTrailForward.visit,a2);
+assert.deepEqual(localTrailForward.back,[visit]);
+assert.deepEqual(localTrailForward.forward,[rec]);
+assert.equal(watch.movePlaybackTrail([otherProvider,a2],[],rec,-1,v=>v.pluginId==="other").visit,otherProvider);
+console.log("Inline forward/back cursor restores exact visits and skips an unavailable provider.");

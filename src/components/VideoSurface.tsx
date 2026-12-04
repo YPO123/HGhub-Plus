@@ -15,6 +15,7 @@ export interface VideoHandle {
 }
 interface Props {
   media: PreparedMedia; position: number; active: boolean; autoPlay?: boolean;
+  onPresentedFrame?: ()=>void;
   checkOnly?: boolean; onDecoded?: (video: HTMLVideoElement) => void;
   poster?: string; muted: boolean; volume: number; rate: number; fit: "contain" | "cover";
   splitWidth?: number;
@@ -137,14 +138,19 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     playAttempt.current++;wantsPlay.current=latest.current.autoPlay!==false;
     const started=performance.now(); let firstFrame: number | undefined;
     const p=latest.current;
-    let ended=false, hasPlayed=false;
+    let ended=false, hasPlayed=false, scrubbing=false, seekLandedAtEnd=false;
+    const atTerminalTime=()=>Number.isFinite(v.duration)&&v.duration>0&&v.currentTime>=v.duration-.015;
     const finish=()=>{
-      // A seek or a restored position near the tail is not an actual end-of-media.
-      if(disposed||ended||!hasPlayed||!v.ended||!Number.isFinite(v.duration)||v.duration<=0||
-        v.currentTime<v.duration-.25)return;
+      if(disposed||failed||ended||!hasPlayed||!wantsPlay.current||!latest.current.active||
+        scrubbing||v.seeking||!Number.isFinite(v.duration)||v.duration<=0)return;
+      // Some streams deliver their terminal timeupdate without dispatching ended.
+      // A seek that lands at the exact end must not masquerade as natural playback.
+      if(v.ended ? v.currentTime<v.duration-.25 : !atTerminalTime()){seekLandedAtEnd=false;return;}
+      if(seekLandedAtEnd)return;
       ended=true;latest.current.onEnded?.();
     };
-    const seeked=()=>{if(!v.ended)ended=false;};
+    const seeking=()=>{scrubbing=true;clearStall();};
+    const seeked=()=>{scrubbing=false;seekLandedAtEnd=atTerminalTime();if(!v.ended&&!seekLandedAtEnd)ended=false;};
     const activity=(playing:boolean)=>p.checkOnly?undefined:void pluginCommand("media.activity",{sessionId:p.media.sessionId,version:p.media.version,playing}).then(()=>{if(!playing)window.dispatchEvent(new Event("hpp.playback.idle"));}).catch(()=>{});
     let nativeFallback=false, stallTimer:number|undefined;
     const clearStall=()=>{window.clearTimeout(stallTimer);stallTimer=undefined;};
@@ -192,7 +198,7 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     const presentationChanged=()=>{if(document.hidden&&latest.current.active)visibility();};
     for(const event of pictureInPictureEvents)v.addEventListener(event,presentationChanged);
     v.muted=p.muted;v.volume=p.volume;v.playbackRate=p.rate;
-    v.addEventListener("loadedmetadata",metadata);v.addEventListener("error",nativeError);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",finish);v.addEventListener("seeked",seeked);v.addEventListener("seeking",clearStall);v.addEventListener("waiting",watchStall);document.addEventListener("visibilitychange",visibility);
+    v.addEventListener("loadedmetadata",metadata);v.addEventListener("error",nativeError);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",finish);v.addEventListener("seeked",seeked);v.addEventListener("seeking",seeking);v.addEventListener("waiting",watchStall);document.addEventListener("visibilitychange",visibility);
     if(p.media.format==="hls"&&hlsPlaybackPath(v)==="mse"){
       const engine=new Hls({enableWorker:true,workerPath,startLevel:-1,capLevelToPlayerSize:!p.checkOnly,autoStartLoad:p.active&&!document.hidden,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
       hls.current=engine;engine.loadSource(p.media.url);engine.attachMedia(v);
@@ -204,10 +210,30 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
       });
     }else v.src=p.media.url;
     if(!p.checkOnly)playbackTiming(p.media.sessionId,'media-load');
-    if(!p.checkOnly && v.requestVideoFrameCallback)firstFrame=v.requestVideoFrameCallback(()=>{if(!disposed){playbackTiming(p.media.sessionId,'first-frame',started);if(p.media.requestedAt!==undefined)playbackTiming(p.media.sessionId,'intent-to-first-frame',p.media.requestedAt);}});
+    let presentationCleanup:(()=>void)|undefined;
+    if(!p.checkOnly) {
+      // A prepared URL or metadata is not a visible picture. Wait for WebKit's
+      // submitted frame; only older engines without rVFC use decoded frame data.
+      let presented=false, paint:number|undefined;
+      const signal=()=>{
+        if(disposed||presented||document.hidden)return;
+        presented=true;
+        playbackTiming(p.media.sessionId,'first-frame',started);
+        if(p.media.requestedAt!==undefined)playbackTiming(p.media.sessionId,'intent-to-first-frame',p.media.requestedAt);
+        latest.current.onPresentedFrame?.();
+      };
+      const decoded=()=>{
+        if(v.readyState<2||!v.videoWidth||paint!==undefined)return;
+        paint=requestAnimationFrame(()=>{paint=requestAnimationFrame(signal);});
+      };
+      const hasFrameCallback=typeof v.requestVideoFrameCallback==="function";
+      if(hasFrameCallback)firstFrame=v.requestVideoFrameCallback(signal);
+      else {v.addEventListener("loadeddata",decoded);v.addEventListener("playing",decoded);}
+      presentationCleanup=()=>{if(paint!==undefined)cancelAnimationFrame(paint);v.removeEventListener("loadeddata",decoded);v.removeEventListener("playing",decoded);};
+    }
     const expiry=p.media.playback.expiresAt;
     const timer=expiry?window.setTimeout(()=>fail("播放地址已过期"),Math.max(1000,Math.min(2_147_483_647,expiry-Date.now()-5000))):undefined;
-    return()=>{disposed=true;playAttempt.current++;clearStall();if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);for(const event of pictureInPictureEvents)v.removeEventListener(event,presentationChanged);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("error",nativeError);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",finish);v.removeEventListener("seeked",seeked);v.removeEventListener("seeking",clearStall);v.removeEventListener("waiting",watchStall);hls.current?.destroy();hls.current=null;v.pause();v.removeAttribute("src");v.load();};
+    return()=>{disposed=true;playAttempt.current++;clearStall();presentationCleanup?.();if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);for(const event of pictureInPictureEvents)v.removeEventListener(event,presentationChanged);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("error",nativeError);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",finish);v.removeEventListener("seeked",seeked);v.removeEventListener("seeking",seeking);v.removeEventListener("waiting",watchStall);hls.current?.destroy();hls.current=null;v.pause();v.removeAttribute("src");v.load();};
   },[props.media.sessionId,props.media.version]);
   useEffect(()=>{const v=ref.current;if(v){v.muted=props.muted;v.volume=props.volume;v.playbackRate=props.rate;}},[props.muted,props.volume,props.rate]);
   useEffect(()=>{const v=ref.current;if(!props.active||(document.hidden&&!videoInPictureInPicture(v))){v?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(v?.currentTime||props.position);},[props.active,props.media.sessionId,props.media.version]);

@@ -6,7 +6,7 @@ import { IPip, IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF
 
 type Props = {
   favorite?: boolean; onFavorite?: () => void;
-  mobile?: boolean; onEpisodes?: () => void; onMore?: () => void;
+  mobile?: boolean; landscape?: boolean; tapToSeek?: boolean; onEpisodes?: () => void; onMore?: () => void;
   paused: boolean;
   time: number;
   duration: number;
@@ -37,12 +37,12 @@ type Props = {
 const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 
 export default function PlayerControls({
-  favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
+  favorite=false, onFavorite, mobile=false, landscape=false, tapToSeek=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = "下一个", onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onTheater, onFullscreen, onNext, onPrevious,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
-  const seek = useSeekInput({ time, duration, enabled: seekEnabled, resetKey: seekKey, relative: mobile, onInteraction: onSeekInteraction,
+  const seek = useSeekInput({ time, duration, enabled: seekEnabled, resetKey: seekKey, relative: mobile && !landscape, mobilePointer: mobile, tapToSeek, onInteraction: onSeekInteraction,
     onSeek: (target, input) => onSeek(target, `desktop_${input}`) });
   const pct = duration ? Math.min(100, (seek.time / duration) * 100) : 0;
 

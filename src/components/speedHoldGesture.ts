@@ -9,6 +9,9 @@ export function speedHoldCrossing(locked:boolean,deltaY:number,previous:SpeedHol
 }
 
 const HOLD_RATES = [1.5, 2, 3];
+export function validSpeedHoldRate(value: unknown): value is number {
+  return typeof value === "number" && HOLD_RATES.includes(value);
+}
 /** Move one detent per 48 px from the remembered rate, with hysteresis when reversing. */
 export function speedHoldLane(deltaX:number,lane:number,deltaY:number,baseRate:number) {
   if (lane!==0 && Math.abs(deltaY)>=32) return lane;

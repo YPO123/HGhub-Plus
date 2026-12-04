@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toggleVideoPictureInPicture } from "../privacyMode";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setMobileOrientation } from "../orientation";
 import { isMobile } from "../environment";
 import { fmtTime } from "../format";
-import { useSeekInput } from "../useSeekInput";
+import { relativeSeekTarget, useSeekInput } from "../useSeekInput";
 import {useHost} from "../plugins/HostContext";
 import { landscapeDock, LANDSCAPE_PILL_HEIGHT } from "./landscapeDock";
 import { mobileVideoFraming, mobileVideoLayout } from "../mobileVideoLayout";
@@ -26,36 +26,41 @@ import ActionBurst,{useActionBurst} from "./ActionBurst";
 import { IOS_BACK_EDGE } from "../iosBackGesture";
 import { useVerticalSwipe } from './useVerticalSwipe';
 import { landscapeSkip, landscapeTapZone, playbackTaps } from './playbackTaps';
+import type { HomeResume } from "../plugins/homeWatchState";
 import type { PreparedMedia } from "../plugins/client";
 import { IMore, IFeedVolumeMute, IPip, IBack, IBoltF, IChevR, IChevronDown, IChevronUp, IClose, ICommentF, ICompress, IDownload, IGrid, IExpand, IList, ILockF, IPauseF, IPlayF, IRotate, ISearch, ISettings, IStarF, IVol, IVolMute } from "../icons";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback" | "cache";
-type GestureMode = "idle" | "hold" | "horizontal" | "detail" | "pan";
+type GestureMode = "idle" | "hold" | "horizontal" | "landscapeScrub" | "detail" | "pan";
 type SurfacePanel = PlayerPanel | "more" | "speed";
 export interface FeedPresentation {
-  playIntent?: number; mode?: "preview" | "full"; onOpenDetail?: () => void;
+  playIntent?: number; restartAtEnd?: boolean; restorePaused?:boolean; onVisit?: (visit:HomeResume)=>void; onHistoryNext?:()=>void; mode?: "preview" | "full"; onOpenDetail?: () => void;
   detailSwipe?: { direction: -1 | 1; move: (distance: number) => void; finish: (commit: boolean) => void; locked: () => boolean };
   title?: string; author?: string; description?: string; score?: number; poster?: string;
   episodeLabel?: string; episodeNumber?: number; qualityLabel?: string; episodeCount?: number; favorite?: boolean; onFavorite?: () => void; episodeLiked?: boolean; onEpisodeLike?: () => void; onEpisodeCache?: () => void; cacheMessage?:string; cachePercent?:number; cachePrompt?:CachePrompt;
   panels?: Partial<Record<PlayerPanel, ReactNode>>; social?: ReactNode; topLeading?: ReactNode;
   onPanelChange?: (panel: PlayerPanel) => void;
-  onBack?: () => void; onNext?: () => void; onQuickSkip?:()=>void; onRecommend?: () => void; onPrevious?: () => void; onNextEpisode?: () => void; onPreviousEpisode?: () => void;
+  onBack?: () => void; onNext?: () => void; onQuickSkip?:()=>void; onRecommend?: (trail?:readonly HomeResume[],manual?:boolean,onCommit?:()=>void,swipes?:import("../store").QueuedRecommendationSwipes) => void; onPrevious?: () => void; onNextEpisode?: () => void; onPreviousEpisode?: () => void;
   queueIndex?: number; total?: number; preservePresentation?:boolean; adoptSeasonPresentation?:boolean; fullscreenScope?: { current: boolean }; autoReturn?: { serial:number; go?:()=>void; fromRoute:boolean; manual?:boolean };
   nextPending?:boolean; onNextPending?:()=>void;
+  neutralAdvance?:boolean;
+  neutralRetry?:()=>void;
+  allowUnknownAdvance?:boolean;
   previousPreview?: { title: string; poster?: string }; nextPreview?: { title: string; poster?: string };
 }
 export interface FeedProps extends FeedPresentation {
   media: PreparedMedia | null; position: number; active?: boolean; viewActive?: boolean; navigationActive?: boolean; preparing?: boolean; error?: string; onRetry?: () => void;
   onPosition: (t: number, duration?: number, foregroundRate?:number) => void; onFailure: (reason?:string) => void;
+  onPresentedFrame?:()=>void; stageSilently?:boolean; holdUnresolvedNeighbors?:boolean; neutralPreview?:{title:string;poster?:string};
   onVideoDecoded?: (video:HTMLVideoElement)=>void;
   onPlaying?: () => void; onStopped?: () => void; onEnded?: () => void;
   onBuffer?: (seconds: number) => void; onWaiting?: () => void; onSustainedStall?: () => void;
 }
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
-export default function Feed({media, position, active=true, viewActive=active, navigationActive=active, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, onSustainedStall, onVideoDecoded,
+export default function Feed({media, position, active=true, viewActive=active, navigationActive=active, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, onSustainedStall, onVideoDecoded, onPresentedFrame, stageSilently, holdUnresolvedNeighbors, neutralAdvance, neutralRetry, allowUnknownAdvance, neutralPreview,
  title="", author="", description="", score, poster:posterUrl, episodeLabel="", episodeNumber, qualityLabel, episodeCount=0, favorite=false, onFavorite, episodeLiked=false, onEpisodeLike, onEpisodeCache, cacheMessage, cachePercent, cachePrompt,
- playIntent=0, mode="full", onOpenDetail, detailSwipe, panels={}, social, topLeading, onPanelChange, onBack, onNext, onQuickSkip, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, preservePresentation=false, adoptSeasonPresentation=false, fullscreenScope, autoReturn, previousPreview, nextPreview, nextPending, onNextPending}: FeedProps) {
+ playIntent=0, restartAtEnd=false, restorePaused=false, mode="full", onOpenDetail, detailSwipe, panels={}, social, topLeading, onPanelChange, onBack, onNext, onQuickSkip, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, preservePresentation=false, adoptSeasonPresentation=false, fullscreenScope, autoReturn, previousPreview, nextPreview, nextPending, onNextPending}: FeedProps) {
   const store=useStore(), {muted,setMuted,volume,setVolume}=store;
   const {prefs}=useHost();
   const activeRef = useRef(active); activeRef.current = active;
@@ -90,6 +95,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
   const lastWheel=useRef(0);
   const playKey=media ? `${media.sessionId}:${media.version}` : "pending", playUrl=media?.url;
   const [hint,setHint]=useState("");
+  const [landscapeScrubTime,setLandscapeScrubTime]=useState<number|null>(null);
   const [jumpCue,setJumpCue]=useState<{side:"left"|"right";seconds:number}>();
   const jumpTimer=useRef<number|undefined>(undefined);
   useEffect(()=>{setJumpCue(undefined);return()=>window.clearTimeout(jumpTimer.current);},[playKey]);
@@ -136,7 +142,10 @@ export default function Feed({media, position, active=true, viewActive=active, n
   }, [isDesktop]);
   const [buffered, setBuffered] = useState(0);
   const [playback, setPlayback] = useState<{ key: string; phase: 'loading' | 'playing' | 'paused' }>({ key: playKey, phase: 'loading' });
-  const phase = preparing || playback.key !== playKey ? 'loading' : playback.phase;
+  const heldEnd=useRef<string | undefined>(undefined);
+  const atRestoredEnd=!!media&&restartAtEnd&&heldEnd.current!==playKey;
+  const atRestoredPause=!!media&&(restartAtEnd||restorePaused)&&heldEnd.current!==playKey;
+  const phase = preparing ? 'loading' : atRestoredPause ? 'paused' : playback.key !== playKey ? 'loading' : playback.phase;
   const paused = phase === 'paused', waiting = phase === 'loading';
   const setPhase = (phase: typeof playback.phase) => setPlayback({ key: playKey, phase });
   const {playerLocked:controlsLocked,setPlayerLocked:setControlsLocked}=store;
@@ -162,7 +171,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
   };
   useEffect(() => {
     if (panel !== "speed" || !active) return;
-    speedOptions.current?.querySelector<HTMLInputElement>('input[type="range"]')?.focus({preventScroll:true});
+    speedOptions.current?.querySelector<HTMLElement>('[role="slider"]')?.focus({preventScroll:true});
     const close = () => setPanel(null);
     window.addEventListener("resize", close);
     return () => window.removeEventListener("resize", close);
@@ -172,7 +181,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
   const resumeAfterOverlay = useRef(false);
   useEffect(() => {
     if (!active) resumeAfterOverlay.current = !paused;
-    else if (resumeAfterOverlay.current) { resumeAfterOverlay.current = false; videoRef.current?.play(); }
+    else if (!restartAtEnd && !restorePaused && resumeAfterOverlay.current) { resumeAfterOverlay.current = false; videoRef.current?.play(); }
   }, [active]);
   useEffect(() => { if (playIntent && active) videoRef.current?.play(); }, [playIntent]);
   useEffect(() => { setPanel(null); wake(); }, [mode]);
@@ -238,6 +247,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
   },[store.platform]);
   const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0, gesturing: false });
   const [loadingNextHint,setLoadingNextHint]=useState(false);
+  const [gestureFinished,notifyGestureFinished]=useState(0);
   const loadingNextTimer=useRef<number|undefined>(undefined);
   const announceLoadingNext=()=>{
     onNextPending?.();
@@ -252,26 +262,41 @@ export default function Feed({media, position, active=true, viewActive=active, n
       (firstPlayingAt.current===undefined || performance.now()-firstPlayingAt.current<4000)) onQuickSkip();
     onNext();
   }:undefined;
+  const neutralPaused=useRef<{key:string;resume:boolean}|undefined>(undefined);
+  useLayoutEffect(()=>{
+    if(neutralAdvance){
+      const video=videoRef.current?.el();
+      if(!neutralPaused.current||neutralPaused.current.key!==playKey){
+        neutralPaused.current={key:playKey,resume:!!video&&!video.paused&&!video.ended};
+        if(video&&!video.paused)video.pause();
+      }
+    }else if(neutralPaused.current){
+      const old=neutralPaused.current;neutralPaused.current=undefined;
+      if(old.key===playKey&&old.resume&&active)void videoRef.current?.play();
+    }
+  },[neutralAdvance,playKey,active]);
   const swipe = useVerticalSwipe(!isDesktop && navigationActive && !controlsLocked && !panel && zoom.scale <= 1.05,
-    preview ? onPrevious : onPreviousEpisode, preview ? nextPending ? undefined : manualNext : onNextEpisode,
-    preview&&!!nextPending,announceLoadingNext,previousPreview,nextPreview);
+    preview ? onPrevious : onPreviousEpisode, preview ? nextPending&&!allowUnknownAdvance ? undefined : manualNext : onNextEpisode,
+    !!nextPending&&!allowUnknownAdvance,announceLoadingNext,previousPreview,nextPreview??(allowUnknownAdvance?{title:"正在加载下一条…"}:undefined),!allowUnknownAdvance&&(!preview||holdUnresolvedNeighbors)&&!nextPreview,!!holdUnresolvedNeighbors&&!previousPreview);
   const pinchRef = useRef<{
     dist0: number; midX0: number; midY0: number; scale0: number; x0: number; y0: number;
   } | null>(null);
   /* 进度条拖动 */
   const barSeek = useSeekInput({ time, duration, enabled: active && !controlsLocked, resetKey: playKey,
-    relative: !isDesktop, onSeek: (t) => { setErr(""); setTime(t); videoRef.current?.seek(t, "mobile_bar"); } });
+    relative: !isDesktop && !vpLandscape, mobilePointer: !isDesktop, tapToSeek: true, onSeek: (t) => { setErr(""); setTime(t); videoRef.current?.seek(t, "mobile_bar"); } });
   const barPct = barSeek.dragging && duration > 0 ? barSeek.time / duration : null;
   const gesture = useRef<{
     x: number; y: number; startX: number; startY: number; t: number; timer: number | null;
-    mode: GestureMode;
+    mode: GestureMode; pointerId:number; fromBackEdge:boolean; control:HTMLElement|null;
     detailX: number; detailTime: number; detailVelocity: number;
+    screenSeek?: {key: string; startTime: number; duration: number; width: number; target: number};
   } | null>(null);
 
+  const suppressedControlClick=useRef<HTMLElement|null>(null);
   /* 倍速：长按 / 锁定 → 2.0x，否则用基准倍速 */
   const effRate = holdRate ?? speedLock ?? rate;
   /* 进度条显示百分比（拖动时用拖动值） */
-  const barProgress = barPct ?? (duration ? time / duration : 0);
+  const barProgress = barPct ?? (duration ? (landscapeScrubTime ?? time) / duration : 0);
   const adaptiveVideo=mobileVideoLayout(surfaceSize.w,surfaceSize.h,vsize.w,vsize.h,{
     duoOuter:store.platform==="ios"&&duoOuter,blur:prefs.duoOuterBlur,forceFill:prefs.duoOuterForceFill,manual:manualFraming,immersive:fs||fullscreen||clean,
   });
@@ -300,7 +325,12 @@ export default function Feed({media, position, active=true, viewActive=active, n
       if (activeRef.current && v && v.paused && !v.ended) videoRef.current?.play();
     },delay));
   }, [stopRotationPlay]);
-  const togglePlayback = () => { stopRotationPlay(); videoRef.current?.toggle(); };
+  const startFromPause=()=>{
+    if(atRestoredPause)heldEnd.current=playKey;
+    if(atRestoredEnd)videoRef.current?.seek(0);
+    videoRef.current?.play();
+  };
+  const togglePlayback = () => { stopRotationPlay(); if(atRestoredPause)startFromPause();else videoRef.current?.toggle(); };
   const centerButtonAt = useRef(-Infinity);
   const tapCenterButton = () => {
     if(cachePrompt)return;
@@ -310,7 +340,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
       centerButtonAt.current=now;
     }
     clearTapTimer();
-    if(paused)videoRef.current?.play();else togglePlayback();
+    if(paused)startFromPause();else togglePlayback();
   };
   const tapVideo = (clientX?:number) => {
     if (!activeRef.current || controlsLocked || panel || !playUrl) return;
@@ -390,7 +420,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
     forcedRotation.current = true;
     setRotating(true);
     // Call play while UIKit/WebKit still has the user gesture from the button.
-    if (videoRef.current?.el()?.paused) videoRef.current?.play();
+    if (!atRestoredPause && videoRef.current?.el()?.paused) videoRef.current?.play();
     try {
       const rotation = setMobileOrientation(true);
       const retry = window.setTimeout(keepPlayingThroughTransition,0);
@@ -421,7 +451,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
   const handledAutoReturn=useRef(0);
   useEffect(()=>{
     const action = autoReturn?.go;
-    if(!action || !autoReturn.serial || handledAutoReturn.current===autoReturn.serial || !viewActive || !active) return;
+    if(!action || !autoReturn.serial || handledAutoReturn.current===autoReturn.serial || !viewActive || !active || gesture.current || swipe.locked.current) return;
     handledAutoReturn.current=autoReturn.serial;
     const goNext=()=>{
       if(!viewActiveRef.current) return;
@@ -429,8 +459,8 @@ export default function Feed({media, position, active=true, viewActive=active, n
       if(autoReturn.fromRoute) store.homeHandoff.current={forced:forcedRotation.current,fs,clean,locked:controlsLocked};
       action();
     };
-    if(autoReturn.manual || isDesktop || controlsLocked || panel || zoom.scale>1.05 || !swipe.advance(goNext,boxRef.current?.clientHeight || window.innerHeight)) goNext();
-  },[autoReturn?.serial,autoReturn?.go,viewActive,active]);
+    if(neutralAdvance || autoReturn.fromRoute || autoReturn.manual || isDesktop || controlsLocked || panel || zoom.scale>1.05 || !swipe.advance(goNext,boxRef.current?.clientHeight || window.innerHeight)) goNext();
+  },[autoReturn?.serial,autoReturn?.go,viewActive,active,gestureFinished,swipe.settling]);
 
   const go=(delta:number)=>{ if(!active || controlsLocked || panel) return; if(preview) delta>0 ? manualNext?.() : onPrevious?.(); else delta>0 ? onNextEpisode?.() : onPreviousEpisode?.(); };
   const onTimeTick=(t:number)=>{
@@ -483,7 +513,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
         {onBack&&<button onClick={onBack}><IBack size={18}/>退出播放</button>}
         {panels.comments && <button onClick={()=>setPanel("comments")}><ICommentF size={18}/>评论</button>}
       </div>
-      <details><summary>操作说明</summary><p>{isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "竖屏：单击播放/暂停、双击切换沉浸 · 横屏：中间单击显隐、双击播放/暂停，左右双击各跳 10 秒 · 拖动进度条定位 · 长按临时倍速 · 双指缩放画面"}</p></details>
+      <details><summary>操作说明</summary><p>{isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "竖屏：单击播放/暂停、双击切换沉浸 · 横屏：中间单击显隐、双击播放/暂停，左右双击各跳 10 秒、在画面上左右滑动快退/快进 · 点击或拖动进度条定位 · 长按临时倍速 · 双指缩放画面"}</p></details>
     </div> : panels[panel]}
     {panel==="playback"&&media?.playback.subtitles?.some(t=>t.format==="vtt")&&<label className="flex flex-col gap-2 mt-4">字幕<select aria-label="字幕" value={subtitle} onChange={e=>{const n=Number(e.target.value);setSubtitle(n);const v=videoRef.current?.el();if(v)Array.from(v.textTracks).forEach((t,i)=>{t.mode=i===n?"showing":"disabled";});}}><option value={-1}>字幕关闭</option>{media.playback.subtitles.filter(t=>t.format==="vtt").map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</select></label>}
   </div></>;
@@ -494,7 +524,9 @@ export default function Feed({media, position, active=true, viewActive=active, n
     const g = gesture.current;
     if (g?.timer) window.clearTimeout(g.timer);
     gesture.current = null;
+    if(g)notifyGestureFinished(n=>n+1);
     if (g?.mode === "detail") detailSwipe?.finish(false);
+    if (g?.mode === "landscapeScrub") setLandscapeScrubTime(null);
     if (holdRef.current) {
       holdRef.current = false;
       setHoldRate(null);
@@ -559,22 +591,28 @@ export default function Feed({media, position, active=true, viewActive=active, n
 
   /* —— 长按倍速 / 左滑详情 / 单击暂停或播放 / 双击沉浸 —— */
   const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((store.platform==="ios"&&e.pointerType==="touch"&&e.clientX<=IOS_BACK_EDGE&&(onBack||fs)) || isDesktop || controlsLocked || !navigationActive || panel || swipe.locked.current || detailSwipe?.locked() || !e.isPrimary || pinchRef.current || gesture.current || e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button,a,input,select,textarea,summary,.hpp-home-errors,[role=dialog]')) return;
+    if (isDesktop || controlsLocked || !navigationActive || panel || !e.isPrimary || pinchRef.current || gesture.current || e.button !== 0) return;
+    const control=(e.target as HTMLElement).closest<HTMLElement>('button,a,input,select,textarea,summary,.hpp-home-errors,[role=dialog]');
+    if(control&&!control.hasAttribute("data-hg-swipe-through"))return;
+    suppressedControlClick.current=null;
+    if((!preview||allowUnknownAdvance)&&swipe.locked.current)swipe.interruptSettle();
+    if(swipe.locked.current)return;
     const el = e.currentTarget;
-    try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    const fromBackEdge=store.platform==="ios"&&e.pointerType==="touch"&&e.clientX<=IOS_BACK_EDGE&&!!(onBack||fs);
+    if(!control&&!fromBackEdge)try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     const g = {
       x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY,
+      pointerId:e.pointerId,fromBackEdge,control,
       t: Date.now(), detailX: e.clientX, detailTime: performance.now(), detailVelocity: 0,
       mode: "idle" as GestureMode,
       timer: window.setTimeout(() => {
         const cur = gesture.current;
-        if (!activeRef.current || !cur || cur.mode !== "idle" || pinchRef.current) return;
+        if (neutralAdvance || !activeRef.current || !cur || cur.mode !== "idle" || cur.control || cur.fromBackEdge || pinchRef.current) return;
         clearTapTimer();
         cur.mode = "hold";
         document.dispatchEvent(new Event("hg:playback-gesture-claimed"));
         holdRef.current = true;
-        const center=speedLock??store.lastHoldRate.current;
+        const center=store.lastHoldRate.current;
         holdTune.current={lane:0,startRate:center,rate:center};
         setHoldRate(center);
         showSpeedAction(null);
@@ -590,7 +628,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
       return;
     }
     const g = gesture.current;
-    if (!g || isDesktop || !e.isPrimary) return;
+    if (!g || g.pointerId!==e.pointerId || isDesktop || !e.isPrimary) return;
     const rawDx = e.clientX - g.x;
     const rawDy = e.clientY - g.y;
     const dx = rawDx;
@@ -613,14 +651,31 @@ export default function Feed({media, position, active=true, viewActive=active, n
       if (horizontal > 12 && horizontal > vertical * 1.25) {
         clearTapTimer();
         if (g.timer) window.clearTimeout(g.timer);
-        g.mode = active && !fs && zoom.scale <= 1.05 && detailSwipe && dx * detailSwipe.direction > 0 ? "detail" : "horizontal";
+        if(g.control||g.fromBackEdge||detailSwipe?.locked()){g.mode="horizontal";return;}
+        const el=videoRef.current?.el(), width=boxRef.current?.clientWidth??0;
+        if (vpLandscape && activeRef.current && el && Number.isFinite(el.duration) && el.duration>0 && width>0) {
+          g.mode="landscapeScrub";
+          g.screenSeek={key:playKey,startTime:el.currentTime,duration:el.duration,width,target:el.currentTime};
+          document.dispatchEvent(new Event("hg:playback-gesture-claimed"));
+        } else {
+          g.mode = active && !fs && zoom.scale <= 1.05 && detailSwipe && dx * detailSwipe.direction > 0 ? "detail" : "horizontal";
+        }
       } else if ((vertical > 12 && vertical > horizontal * 1.15) || (vertical > 24 && vertical >= horizontal)) {
         clearTapTimer();
         if (g.timer) window.clearTimeout(g.timer);
         g.mode = "pan";
+        if(g.control)suppressedControlClick.current=g.control;
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+        document.dispatchEvent(new Event("hg:playback-gesture-claimed"));
       }
     }
 
+    if (g.mode === "landscapeScrub" && g.screenSeek) {
+      const q=g.screenSeek;
+      q.target=Math.min(Math.max(0,q.duration-.15),relativeSeekTarget(q.startTime,e.clientX-g.startX,q.width,q.duration));
+      setLandscapeScrubTime(q.target);
+      return;
+    }
     if (g.mode === "detail") {
       const now = performance.now(), elapsed = now - g.detailTime;
       if (elapsed > 0) g.detailVelocity = ((e.clientX - g.detailX) * (detailSwipe?.direction ?? -1)) / elapsed;
@@ -634,8 +689,9 @@ export default function Feed({media, position, active=true, viewActive=active, n
   const onUp = (e?: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
     if (pinchRef.current) return;
     const g = gesture.current;
+    if (!g || (e&&e.pointerId!==g.pointerId)) return;
     gesture.current = null;
-    if (!g) return;
+    notifyGestureFinished(n=>n+1);
     if (g.timer) window.clearTimeout(g.timer);
 
     if (g.mode === "hold") {
@@ -643,7 +699,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
       setHoldRate(null);
       if (!cancelled) {
         const rate = holdTune.current.rate;
-        store.lastHoldRate.current = rate;
+        store.rememberHoldRate(rate);
         if (speedHoldAction.current) setSpeedLock(speedHoldAction.current==="lock"?rate:null);
       }
       showSpeedAction(null);
@@ -655,31 +711,44 @@ export default function Feed({media, position, active=true, viewActive=active, n
       detailSwipe?.finish(!cancelled && !!e && (distance >= Math.min(140, e.currentTarget.clientWidth * .23) || (distance >= 34 && flick)));
       return;
     }
+    if (g.mode === "landscapeScrub") {
+      setLandscapeScrubTime(null);
+      const q=g.screenSeek;
+      if(!cancelled && q && activeRef.current && vpLandscape && q.key===playKey) {
+        videoRef.current?.seek(q.target,"landscape_relative_swipe");
+        setTime(q.target);
+      }
+      return;
+    }
     if (g.mode === "horizontal") return;
 
+    // WebKit can coalesce a fast touch into a release without a last move.
+    if(!cancelled&&e&&g.mode==="idle"&&Math.abs(e.clientY-g.startY)>Math.max(24,Math.abs(e.clientX-g.startX)*1.15)){
+      g.mode="pan";if(g.control)suppressedControlClick.current=g.control;
+    }
     if (g.mode === 'pan') {
       if (!cancelled && e) swipe.finish(e.clientY - g.startY, Date.now() - g.t, boxRef.current?.clientHeight || window.innerHeight);
       else swipe.cancel();
       return;
     }
-    if (cancelled || !active || g.mode !== "idle") return;
+    if (cancelled || !active || g.mode !== "idle" || g.control || g.fromBackEdge) return;
     const moveDist = e ? Math.hypot(e.clientX - g.x, e.clientY - g.y) : 0;
     if (Date.now() - g.t < 260 && moveDist < 16) tapVideo(e?.clientX);
   };
 
   useEffect(() => {
-    if (!navigationActive || controlsLocked || panel || fs) {
+    if (!navigationActive || controlsLocked || panel) {
       clearTapTimer();
       onUp(undefined, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navigationActive, controlsLocked, panel, fs, vpLandscape]);
+  }, [navigationActive, controlsLocked, panel]);
 
   useEffect(() => () => {
     clearTapTimer();
     stopRotationPlay();
-    // A playback URL arriving mid-drag must not cancel a recommendation swipe.
-    if(preview && gesture.current?.mode==="pan")return;
+    // A video loading, failing or switching may not cancel a finger already on the feed.
+    if(gesture.current?.mode==="pan"||gesture.current?.mode==="idle")return;
     if (gesture.current?.timer) window.clearTimeout(gesture.current.timer);
     if (gesture.current?.mode === "detail") detailSwipe?.finish(false);
     gesture.current = null;
@@ -731,22 +800,24 @@ export default function Feed({media, position, active=true, viewActive=active, n
       effectiveFit==="cover") : undefined;
 
   return (
-    <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black">
+    <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black" style={{touchAction:!isDesktop&&!panel?"none":undefined}}
+      onClickCapture={e=>{const control=suppressedControlClick.current;if(e.detail!==0&&control?.contains(e.target as Node)){e.preventDefault();e.stopPropagation();suppressedControlClick.current=null;}}}
+      onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}
+      onPointerDown={onDown} onPointerMove={e=>{if(isDesktop)wake();else onMove(e);}}
+      onPointerUp={e=>onUp(e,false)} onPointerCancel={e=>onUp(e,true)} onLostPointerCapture={e=>onUp(e,true)}>
       {!isDesktop && (swipe.offset !== 0 || swipe.staged) && swipe.previews.map((item, i) => <div key={i} aria-hidden="true" className="hg-swipe-neighbor" style={{transform:'translate3d(0,' + (swipe.offset + (i ? swipe.height : -swipe.height)) + 'px,0)',transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}>
-        {!(i===1&&preview&&swipe.waitingNext&&!item)&&<>{(item?.poster || (!preview && posterUrl)) && <img src={item?.poster || posterUrl} alt=""/>}<strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong></>}
+        {!(i===1&&swipe.waitingNext&&!item)&&<>{(item?.poster || (!item&&!preview && posterUrl)) && <img src={item?.poster || posterUrl} alt=""/>}<strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong></>}
       </div>)}
       {loadingNextHint&&navigationActive&&preview&&<div className="hg-next-loading-hint" role="status">正在加载下一条</div>}
       {autoArrival?.key===playKey&&preparing&&!error&&<div aria-hidden="true" className="hg-swipe-neighbor hg-swipe-arrival">
         {(autoArrival.poster||posterUrl)&&<img src={autoArrival.poster||posterUrl} alt=""/>}<strong>{autoArrival.title||"加载下一集…"}</strong>
       </div>}
     <div
-      style={{touchAction:!isDesktop&&!panel?'none':undefined,transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
+      style={{transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
       data-hg-landscape-dock={!!dock||undefined}
-      className={`hg-player-ui mode-${mode} absolute inset-0 overflow-hidden bg-black player-root ${controlsLocked ? "is-locked" : ""} ${!isDesktop && fs ? "is-mobile-fullscreen" : ""} ${watchFeed ? "hg-watch-feed" : ""} ${feedLayout && !showWorkLink ? "hg-no-work-link" : ""} ${isDesktop ? "player-surface" : ""} ${theater ? "is-theater" : ""} ${!preview && isDesktop && idle && !paused && !panel ? "is-idle" : ""}`}
-      onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}
-      onPointerDown={onDown} onPointerMove={e => { if (isDesktop) wake(); else onMove(e); }}
-      onPointerUp={e=>onUp(e,false)} onPointerCancel={e=>onUp(e,true)} onLostPointerCapture={e=>onUp(e,true)}>
-      <div className="absolute inset-0" inert={controlsLocked}>
+      className={`hg-player-ui mode-${mode} absolute inset-0 overflow-hidden bg-black player-root ${controlsLocked ? "is-locked" : ""} ${!isDesktop && fs ? "is-mobile-fullscreen" : ""} ${watchFeed ? "hg-watch-feed" : ""} ${feedLayout && !showWorkLink ? "hg-no-work-link" : ""} ${isDesktop ? "player-surface" : ""} ${theater ? "is-theater" : ""} ${!preview && isDesktop && idle && !paused && !panel ? "is-idle" : ""}`}>
+      {neutralAdvance&&<div className="absolute inset-0 grid place-items-center bg-black z-[80]" role="status" aria-live="polite">{neutralPreview?.poster&&<img alt="" src={neutralPreview.poster} className="absolute inset-0 h-full w-full object-contain opacity-70"/>}<div className="relative flex flex-col gap-2 items-center text-sm text-white/70">{neutralPreview?.title&&<strong>{neutralPreview.title}</strong>}{neutralRetry?<><span>暂时无法加载下一条</span><button data-hg-swipe-through className="rounded-full bg-white/10 px-4 py-2" onClick={neutralRetry}>重试</button></>:<span className="sr-only">正在加载下一条…</span>}</div></div>}
+      <div className="absolute inset-0" inert={controlsLocked||neutralAdvance}>
       <div ref={boxRef} onWheel={e=>{
         if(!preview || !isDesktop || controlsLocked || panel || fs || Math.abs(e.deltaY)<35 || Date.now()-lastWheel.current<700 || (e.target as HTMLElement).closest("button,input,select"))return;
         lastWheel.current=Date.now();go(e.deltaY>0?1:-1);
@@ -770,10 +841,11 @@ export default function Feed({media, position, active=true, viewActive=active, n
                       media={media!} position={position}
                       poster={fs ? undefined : posterUrl}
                       onDecoded={onVideoDecoded}
-                      autoPlay
-                      active={active}
+                      onPresentedFrame={onPresentedFrame}
+                      autoPlay={!restartAtEnd&&!restorePaused&&!neutralAdvance}
+                      active={active&&!neutralAdvance}
                       
-                      muted={muted}
+                      muted={muted||!!stageSilently||!!neutralAdvance}
                       volume={volume}
                       rate={effRate}
                       fit={effectiveFit}
@@ -799,10 +871,11 @@ export default function Feed({media, position, active=true, viewActive=active, n
                     />
                   </div>
 
+                  {landscapeScrubTime!==null && <div aria-hidden="true" className="pointer-events-none absolute z-40 left-1/2 top-[18%] -translate-x-1/2 rounded-lg bg-black/70 px-3 py-1 text-sm font-semibold tabular-nums text-white">{fmtTime(landscapeScrubTime)} / {fmtTime(duration)}</div>}
                   {/* 暂停 / 缓冲 / 报错恢复 */}
                   {(!isDesktop && vpLandscape ? !clean && !waiting : paused) && !controlsLocked && !err && !holdSpeed && (!panel || panel==="speed") && (
                     <div className="absolute inset-0 z-10 grid place-items-center pointer-events-none">
-                      <button ref={pauseAnchor} type="button" aria-label={paused?"播放":"暂停"} aria-hidden={!!cachePrompt||undefined} style={{...(store.platform === "ios" ? {} : { background: "rgba(0,0,0,.55)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.12)" }), visibility:cachePrompt?"hidden":undefined}} onClick={tapCenterButton} className="hg-resume-glass pointer-events-auto w-[66px] h-[66px] rounded-full flex items-center justify-center backdrop-blur-md">
+                      <button ref={pauseAnchor} type="button" data-hg-swipe-through aria-label={paused?"播放":"暂停"} aria-hidden={!!cachePrompt||undefined} style={{...(store.platform === "ios" ? {} : { background: "rgba(0,0,0,.55)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.12)" }), visibility:cachePrompt?"hidden":undefined}} onClick={tapCenterButton} className="hg-resume-glass pointer-events-auto w-[66px] h-[66px] rounded-full flex items-center justify-center backdrop-blur-md">
                         {paused?<IPlayF size={28} className="hg-ink ml-0.5"/>:<IPauseF size={26} className="hg-ink"/>}
                       </button>
                       {paused && !isDesktop && !vpLandscape && !cachePrompt && <button type="button" className="hg-rotate-screen" disabled={rotating} onClick={()=>void enterFs()}><IRotate size={15}/>旋转屏幕</button>}
@@ -815,9 +888,9 @@ export default function Feed({media, position, active=true, viewActive=active, n
                   {err && (
                     <div className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none">
                       <div className="rounded-xl p-5 flex flex-col items-center gap-3 text-[13px] hg-ink-2 pointer-events-auto" style={{ background: "rgba(0,0,0,.74)" }}>
-                        <span>视频暂时无法加载</span>
+                        <span>{!preview&&episodeNumber!==undefined?`第 ${episodeNumber} 集暂时无法加载`:"视频暂时无法加载"}</span>
                         <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
-                        <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
+                        <button data-hg-swipe-through className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
                           onClick={() => { setErr(""); onRetry?.(); }}>
                           重新加载
                         </button>
@@ -887,7 +960,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
                 </div>
               ) : (
                 <div className="absolute inset-0">
-                  {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-contain"/>}{!error && <div className="absolute inset-0 flex items-center justify-center text-white/60 text-xs">正在准备播放…</div>}
+                  {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-contain"/>}{!error && <div className="absolute inset-0 flex items-center justify-center text-white/60 text-xs flex-col gap-2">{preparing&&title&&<strong>{title}{!preview&&episodeNumber!==undefined?` · 第 ${episodeNumber} 集`:""}</strong>}<span>正在准备播放…</span></div>}
                   <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
                 </div>
               )}
@@ -896,9 +969,9 @@ export default function Feed({media, position, active=true, viewActive=active, n
               {isActive && !playUrl && !!error && (
                 <div className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none">
                   <div className="rounded-xl p-5 flex flex-col items-center gap-3 text-[13px] hg-ink-2 pointer-events-auto" style={{ background: "rgba(0,0,0,.74)" }}>
-                    <span>视频暂时无法加载</span>
+                    <span>{!preview&&episodeNumber!==undefined?`第 ${episodeNumber} 集暂时无法加载`:"视频暂时无法加载"}</span>
                     <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
-                    <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
+                    <button data-hg-swipe-through className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
                       onClick={() => { setErr(""); setPhase('loading'); onRetry?.(); }}>
                       重新加载
                     </button>
@@ -1002,7 +1075,7 @@ export default function Feed({media, position, active=true, viewActive=active, n
           onTheater={undefined}
           onFullscreen={isDesktop ? toggleFull : enterFs}
           onNext={onNextEpisode} onPrevious={onPreviousEpisode}
-          mobile={!isDesktop} onEpisodes={panels.episodes?()=>setPanel("episodes"):undefined} onMore={()=>setPanel("more")}
+          mobile={!isDesktop} landscape={vpLandscape} tapToSeek onEpisodes={panels.episodes?()=>setPanel("episodes"):undefined} onMore={()=>setPanel("more")}
         />
       )}
 

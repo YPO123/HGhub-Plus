@@ -1,22 +1,24 @@
+import {useQueuedSwipes} from "./useQueuedSwipes";
 import { uniqueEpisodeLists, usePlayedEpisodes, notifyEpisodePlayed } from "./playedEpisodes";
 import {recordPrivacyVisit,usePrivacyPlaybackProbe,type PrivacyVisit} from "../privacyPlayback";
 import CollectionPoster from "./CollectionPoster";
 import {captureVideoPosterStill,readVideoPosterStill,rememberVideoPosterStill,videoPosterKey} from "./VideoPosterStill";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useHost, libraryKey, likedEpisodeKey, type LocalProgress, type LibraryEntry } from "./HostContext";
+import { useHost, libraryKey, likedEpisodeKey, type LocalProgress } from "./HostContext";
 import { pluginCommand, pluginError, releaseMedia, onPluginAuthSuccess, onPluginAuthFailure, type InstalledPlugin, type PreparedMedia, type PlaybackChoices } from "./client";
 import { NextEpisode } from './nextEpisode';
 import { lowerPlaybackQuality } from "./adaptiveQuality";
 import { playbackTiming } from './playbackTiming';
 import { initialPlaybackSelection, rememberPlaybackSelection, type PlaybackSelection } from "./playbackSelection";
 import { usePluginRequests } from "./usePluginRequests";
+import {useHomeRecommendationLookahead,useSeasonLookahead,type SeasonTarget} from "./useSeasonLookahead";
 import PluginPlayer from "./PluginPlayer";
 import type { FeedPresentation } from "../components/Feed";
 import { useAssetUrls } from "./MediaCards";
 import RelatedWorks from "./RelatedWorks";
 import { checkHomeMediaUrl } from "./homeMediaCheck";
-import { hasSeasonHandoff, offerSeasonHandoff, takeSeasonHandoff } from "./seasonHandoff";
-import { crossWorkSeasonOf, crossesExplicitSeasons, firstVerifiedWorkEpisode, matchingNextSeasonWorks, nextVerifiedSeason, resumeVerifiedSeason } from "./seasonContinuation";
+import { hasSeasonHandoff, takeSeasonHandoff } from "./seasonHandoff";
+import { crossWorkSeasonOf, crossesExplicitSeasons, findNextSeasonWork, nextVerifiedSeason, sameSeasonNeighbor } from "./seasonContinuation";
 import type { Episode, MediaDetail, MediaItem, Page } from "./protocol";
 import { Notice } from "./BrowsePages";
 import CommentsPanel from "./CommentsPanel";
@@ -26,12 +28,12 @@ import SourceSwitcher from "./SourceSwitcher";
 import type { SourceStart } from "./sourceMatching";
 import ResolverChooser from "./ResolverChooser";
 import ExternalPlayback from './ExternalPlayback';
-import { useStore } from "../store";
+import { useStore,type HomeWarmPreview } from "../store";
 import { registerBackHandler } from "../back";
 import { setMobileOrientation } from "../orientation";
 import { isMobile } from "../environment";
 import MediaDetailSheet from "./MediaDetailSheet";
-import { clearHomeResume, findHomeContinuation, playbackEndAction, finishHomeEpisode, finishHomeTitle, rememberHomeResume, type HomeResume } from "./homeWatchState";
+import { clearHomeResume, findHomeContinuation, playbackEndAction, finishHomeEpisode, finishHomeTitle, rememberHomeResume, homeVisitPosition, appendPlaybackVisit, movePlaybackTrail, type HomeResume } from "./homeWatchState";
 import { episodeInDetail, readEpisodeMetadata } from "./episodeMetadata";
 import { homeTypeTags, recordHomeSourceExposure } from "./homeFeedback";
 import { recordHomeDwell, watchDwell } from "./homeDwell";
@@ -40,6 +42,7 @@ import { OFFLINE_QUEUE_CHANGED, cacheCurrentByDefault, enqueueOfflineEpisodes, o
 import OfflineEpisodePanel from "./OfflineEpisodePanel";
 import type { CheckedHomeMedia } from "./HomePlaybackProbe";
 import { peekMetadata, readMetadata, storeMetadata } from './metadataCache';
+import {playbackVisitEpisode,prepareVisitedPlayback,type ExactPlayback} from './visitedPlayback';
 
 /** Only explicit season/episode identities can suggest alignment. Never infer from index. */
 export function alignedEpisode(previous: Episode, episodes: Episode[]) {
@@ -47,14 +50,21 @@ export function alignedEpisode(previous: Episode, episodes: Episode[]) {
   const matches = episodes.filter(e => e.episodeNumber === previous.episodeNumber && e.season === previous.season);
   return matches.length === 1 ? matches[0] : undefined;
 }
-export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, active = true, start, onSwitch, presentation = {}, entryEpisodeId, entryItem, homeResume, homeArrival, takeHomeProbe, onHomeFailure }: {
+export default function PluginMediaDetail({ plugin: initialPlugin, mediaId: initialId, onBack, manage, active = true, start, onSwitch, presentation = {}, entryEpisodeId: initialEpisodeId, entryItem: initialItem, homeResume, homeArrival, homeHistory=false, historyPreviousVisits, takeHomeProbe, onHomeFailure, onPrepared, onPresentedFrame, stageSilently=false, holdUntilVisible=false }: {
   plugin: InstalledPlugin; mediaId: string; onBack?: () => void; manage: () => void; active?: boolean; presentation?: FeedPresentation; entryEpisodeId?: string; entryItem?: MediaItem; homeResume?: HomeResume; homeArrival?: boolean;
-  takeHomeProbe?:()=>CheckedHomeMedia|undefined; onHomeFailure?:()=>void;
+  homeHistory?:boolean; historyPreviousVisits?:readonly HomeResume[];
+  takeHomeProbe?:()=>CheckedHomeMedia|undefined; onHomeFailure?:()=>void; onPrepared?:()=>void; onPresentedFrame?:()=>void; stageSilently?:boolean; holdUntilVisible?:boolean;
   start?: SourceStart; onSwitch: (pluginId: string, mediaId: string, start?: SourceStart) => void;
 }) {
   const app = useStore();
   const viewActive = useRef(active); viewActive.current = active;
   const host = useHost(), request = usePluginRequests(), metadataRequest = usePluginRequests(), seasonRequest = usePluginRequests();
+  const [continuousWork,setContinuousWork]=useState<{source:InstalledPlugin;id:string}>();
+  const mediaId=continuousWork?.id??initialId;
+  const activeSource=continuousWork&&host.sources.find(p=>p.meta.id===continuousWork.source.meta.id&&p.revision===continuousWork.source.revision);
+  const plugin=activeSource??continuousWork?.source??initialPlugin;
+  const initialWork=!continuousWork||continuousWork.id===initialId&&plugin.meta.id===initialPlugin.meta.id;
+  const entryEpisodeId=initialWork?initialEpisodeId:undefined, entryItem=initialWork?initialItem:undefined;
   const [adoptSeasonPresentation] = useState(() => hasSeasonHandoff(start?.seasonHandoff));
   const [detail, setDetail] = useState<MediaDetail | null>(() => peekMetadata<MediaDetail>(plugin, 'media.getDetail', { id: mediaId }) || null), [error, setError] = useState("");
   const homePreview = presentation.mode === "preview";
@@ -86,17 +96,41 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const [playIntent, setPlayIntent] = useState(0);
   const [autoReturn,setAutoReturn] = useState<{serial:number;episode?:Episode;season?:number;workTitle?:string;work?:boolean;manual?:boolean}>({serial:0});
   const pendingSeason = useRef<PreparedMedia | undefined>(undefined);
+  const autoEpisodeAction=useRef<(()=>void)|undefined>(undefined), manualAdvanceRequested=useRef(false);
   const autoNavigation = useRef(0), seasonProbe = useRef<AbortController | undefined>(undefined);
   const discardSeason = () => {
     autoNavigation.current++;
+    autoEpisodeAction.current=undefined;manualAdvanceRequested.current=false;
     seasonRequest.cancelAll();
     seasonProbe.current?.abort();
     seasonProbe.current = undefined;
     if (pendingSeason.current) releaseMedia(pendingSeason.current.sessionId);
     pendingSeason.current = undefined;
   };
-  const autoEpisodeAction=useRef<(()=>void)|undefined>(undefined);
-  const advanceRecommendation = (manual=false) => { if(manual || latestHost.current.prefs.autoNext) setAutoReturn(old=>({serial:old.serial+1,manual})); };
+  const [restoringEnd,setRestoringEnd]=useState(!!homeResume?.ended),[naturalEnd,setNaturalEnd]=useState(false),[restorePaused,setRestorePaused]=useState(false);
+  const terminalVisit=useRef<HomeResume | undefined>(homeResume?.ended?homeResume:undefined);
+  const playbackTrail=useRef<readonly HomeResume[]>(start?.playbackTrail??historyPreviousVisits??[]), forwardTrail=useRef<readonly HomeResume[]>([]);
+  const internalCommit=useRef(false), trailBusy=useRef(false), inlineArchive=useRef<string | undefined>(homeResume?.cachedId);
+  const releaseAfterCommit=useRef<string[]>([]);
+  const eligibleSource=(id:string,revision?:string)=>latestHost.current.sources.find(p=>p.meta.id===id&&(!revision||revision===p.revision)&&
+    (!latestHost.current.privacyGreen||!p.meta.mature)&&(!homePreview||!latestHost.current.prefs.homeAdultOnly||!!p.meta.mature));
+  const extendTrail=(visit=terminalVisit.current??neutralDeparture.current??navigationVisit())=>appendPlaybackVisit(playbackTrail.current,visit);
+  const advanceRecommendation = (manual=false) => {
+    if(!manual&&!latestHost.current.prefs.autoNext)return;
+    const previous=terminalVisit.current??neutralDeparture.current??navigationVisit(), trail=extendTrail(previous), ticket=autoNavigation.current;
+    autoEpisodeAction.current=()=>{
+      autoEpisodeAction.current=undefined;
+      if(ticket!==autoNavigation.current||!viewActive.current||(!manual&&!latestHost.current.prefs.autoNext)){app.homeHandoff.current=null;return;}
+      if(previous)presentation.onVisit?.(previous);
+      const onCommit=manual&&fullPlayback?()=>markManualCompletion():undefined;
+      if(homePreview){
+        if(presentation.onHistoryNext){onCommit?.();presentation.onHistoryNext();}
+        else if(presentation.onRecommend)presentation.onRecommend(trail,manual,onCommit,manual?queuedSwipes.handoff:undefined);else presentation.onNext?.();
+        setNeutralAdvance(false);
+      }else app.returnToHomeRecommendations(plugin.meta.id,mediaId,trail,pinnedRecommendation.current,onCommit,manual?queuedSwipes.handoff:undefined);
+    };
+    setAutoReturn(old=>({serial:old.serial+1,manual}));
+  };
   const [fullPlayback, setFullPlayback] = useState(!!start||!!homeResume?.openFull);
   const [detailOpen, setDetailOpen] = useState((!homePreview && !start)||!!homeResume?.openDetails);
   const [detailMotion, setDetailMotion] = useState<"drag" | "settle" | "open" | null>(null);
@@ -109,7 +143,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   useEffect(() => { if (!detailOpen && detailMotion === "open") setDetailMotion(null); }, [detailOpen, detailMotion]);
   const [detailRound, setDetailRound] = useState(0);
   const [playbackRetry,setPlaybackRetry]=useState(0);
-  const [needsDetail, setNeedsDetail] = useState(!entryEpisodeId || !homePreview || !!homeResume?.playlistId);
+  const [needsDetail, setNeedsDetail] = useState(homeHistory || !entryEpisodeId || !homePreview || !!homeResume?.playlistId);
   const [episodePage, setEpisodePage] = useState(0);
   const playbackRequested = homePreview || fullPlayback;
   const [uiLeaving,setUiLeaving]=useState(false);
@@ -189,6 +223,9 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     return ()=>{live=false;};
   },[homePreview,active,episodeInfoId,episode?.id,plugin.meta.id,plugin.revision,mediaId,homeResume?.playlistId]);
   const [media, setMedia] = useState<PreparedMedia | null>(null), [busy, setBusy] = useState(false);
+  const readyCallback=useRef(onPrepared);readyCallback.current=onPrepared;
+  useEffect(()=>{if(active&&holdUntilVisible&&media?.url&&!media.choices.external&&!busy)readyCallback.current?.();},
+    [active,holdUntilVisible,media,busy]);
   const [choices, setChoices] = useState<PreparedMedia["choices"] | null>(null);
   const [switching, setSwitching] = useState(false), startedFromSource = useRef(false);
   const selection = useRef(initialPlaybackSelection(plugin.meta.id));
@@ -199,7 +236,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const completed = useRef(false), startedCurrent = useRef(false), progressWrite = useRef(Promise.resolve());
   const failedWhileHidden = useRef(false);
   const transitioning = useRef(false), bufferAhead = useRef(0), playing = useRef(false);
-  const durationRef = useRef(0), pagePending = useRef('');
+  const durationRef = useRef(0), pagePending = useRef(''), pausedByViewer=useRef(false);
   const prefetch = useMemo(() => new NextEpisode({
     prepare: (params, requestId) => pluginCommand<PreparedMedia>('media.prepare', { ...params, requestId }, { notifyAuth: false }),
     cancel: requestId => { void pluginCommand('cancel', { requestId }).catch(() => {}); },
@@ -227,12 +264,13 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   useEffect(() => { if (!active || !fullPlayback || detailOpen) prefetch.clear(); }, [active, fullPlayback, detailOpen, prefetch]);
   const entry = host.library.find(e => libraryKey(e.pluginId, e.mediaId) === libraryKey(plugin.meta.id, mediaId));
   const playedEpisode = usePlayedEpisodes(plugin.meta.id, mediaId, active && !!detail);
-  const canPlay = plugin.enabled && ["ready", "unloaded"].includes(plugin.status);
+  const canPlay = (!continuousWork||!!activeSource) && plugin.enabled && ["ready", "unloaded"].includes(plugin.status);
   const progress = useMemo(() => pluginProgressReporter(plugin.meta.id, mediaId, plugin.methods.includes("progress.report")), [plugin.meta.id, mediaId, plugin.revision]);
   useEffect(() => () => progress.pause(), [progress]);
+  useEffect(()=>{const c=current.current;if(internalCommit.current&&c)progress.select(c.ep.id,position.current);},[progress]);
   const save = async () => {
     const c = current.current, d = detailRef.current, done = completed.current, played = startedCurrent.current, seconds = done ? 0 : position.current;
-    if (!c || !d) return;
+    if (!c || !d || (!played&&!done&&!session.current) || (terminalVisit.current?.ended && !startedCurrent.current)) return;
     const verified = c.playlistId ? c.ep : (confirmedEntry?.match?.id===c.ep.id ? confirmedEntry.match : episodeInDetail(detail,c.ep.id));
     const duration = durationRef.current || c.ep.durationSec || verified?.durationSec;
     // A pause/timeupdate already in flight cannot restore the old playhead after completion.
@@ -245,6 +283,13 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     if (played) notifyEpisodePlayed(plugin.meta.id,mediaId,c.playlistId,c.ep.id);
     await latestHost.current.refreshLibrary();
   };
+  function markManualCompletion(){
+    const c=current.current;
+    if(!c||!startedCurrent.current||completed.current)return;
+    completed.current=true;progress.end();
+    finishHomeEpisode(plugin.meta.id,mediaId,c.ep.id);clearHomeResume(plugin.meta.id,mediaId,c.ep.id);
+    void save().catch(e=>setError(pluginError(e)));
+  }
   const saveRef = useRef(save); saveRef.current = save;
   useEffect(() => { if (detail) storeMetadata(plugin, 'media.getDetail', { id: mediaId }, detail); }, [detail]);
   useEffect(() => {
@@ -265,7 +310,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     }).catch(e => { if (live && e?.code !== 'CANCELLED') setError(pluginError(e)); });
     return () => { live = false; };
   }, [plugin.meta.id, plugin.revision, mediaId, metadataRequest, needsDetail, detailRound]);
-  useEffect(() => () => { autoStarted.current=false; startedFromSource.current=false; sequence.current++; if (session.current) releaseMedia(session.current.sessionId); void saveRef.current().catch(() => {}); }, [plugin.meta.id, mediaId]);
+  useEffect(() => () => { autoStarted.current=false; startedFromSource.current=false; sequence.current++; if (session.current) releaseMedia(session.current.sessionId);releaseAfterCommit.current.splice(0).forEach(releaseMedia); void saveRef.current().catch(() => {}); }, []);
+  useEffect(()=>{releaseAfterCommit.current.splice(0).forEach(releaseMedia);},[media]);
   useEffect(() => {
     if (!active || !canPlay) {
       if (!session.current || !canPlay) { autoStarted.current = false; startedFromSource.current = false; }
@@ -281,9 +327,10 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       void play(current.current.ep, 'refresh', current.current.playlistId);
     }
   }, [active, canPlay]);
-  const play = async (ep: Episode, reason: "play" | "refresh" | "switch" | "fallback" | "quality" = "play", listId: string | undefined = playlist || undefined, chosen = selection.current, proposedPosition?: number, checkedMedia?: PreparedMedia) => {
+  const play = async (ep: Episode, reason: "play" | "refresh" | "switch" | "fallback" | "quality" = "play", listId: string | undefined = playlist || undefined, chosen = selection.current, proposedPosition?: number, checkedMedia?: PreparedMedia, onCommit?:()=>void) => {
     if (!viewActive.current || !canPlay) { if (checkedMedia) releaseMedia(checkedMedia.sessionId); return; }
     discardSeason();
+    if(terminalVisit.current&&terminalVisit.current.episodeId!==ep.id){terminalVisit.current=undefined;setRestoringEnd(false);setRestorePaused(false);setNaturalEnd(false);}
     const n = ++sequence.current;
     const started = performance.now();
     const previousSelection=selection.current;
@@ -305,8 +352,21 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       if (reason === "play") manualQuality.current=false;
       selection.current = chosen;
       const { serverId, ...options } = chosen;
+      let openedArchive:string|undefined;
       const prepared = async () => {
         if (checkedMedia) return checkedMedia;
+        if(homePreview && reason==="play" && (homeHistory||homeResume?.cachedId && homeResume.episodeId===ep.id && homeResume.playlistId===listId)){
+          try{
+            const archives=await request<CachedMedia[]>("media.offline.list",{},1500,{notifyAuth:false});
+            const exact=archives.filter(row=>row.pluginId===plugin.meta.id&&row.mediaId===mediaId&&row.episodeId===ep.id&&
+              (!row.playlistId||row.playlistId===listId));
+            const archive=exact.find(row=>row.id===homeResume?.cachedId)??(homeHistory&&exact.length===1?exact[0]:undefined);
+            if(n===sequence.current&&archive){
+              const local=await request<PreparedMedia>("media.offline.open",{id:archive.id},4000,{notifyAuth:false});
+              openedArchive=archive.id;return local;
+            }
+          }catch(error){if(n!==sequence.current||(error as {code?:string}).code==="CANCELLED")throw error;}
+        }
         if (reason === 'play') {
           const cached = await prefetch.take(preparationKey(ep, listId, chosen));
           if (cached) { playbackTiming(cached.sessionId, 'prepared-hit', started); return cached; }
@@ -317,19 +377,21 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       };
       const [preparedResult, savedResult] = await Promise.allSettled([
         prepared(),
-        reason === 'play' ? (sameEpisode ? progressWrite.current.then(() => n === sequence.current ? readSavedProgress() : null) : readSavedProgress()) : Promise.resolve(null),
+        reason === 'play' && proposedPosition===undefined ? (sameEpisode ? progressWrite.current.then(() => n === sequence.current ? readSavedProgress() : null) : readSavedProgress()) : Promise.resolve(null),
       ]);
       if (preparedResult.status === 'rejected') throw preparedResult.reason;
       const r = preparedResult.value;
-      if (savedResult.status === 'rejected' && !checkedMedia) { releaseMedia(r.sessionId); throw savedResult.reason; }
+      if (savedResult.status === 'rejected' && !checkedMedia && !openedArchive) { releaseMedia(r.sessionId); throw savedResult.reason; }
       if (n !== sequence.current) { if (r.sessionId !== previousSession?.sessionId) releaseMedia(r.sessionId); return; }
       if (reason === 'play') {
+        if(!sameEpisode)onCommit?.();
         completed.current = false; startedCurrent.current = false;
         position.current = proposedPosition ?? (savedResult.status==='fulfilled' ? savedResult.value?.positionSec : 0) ?? 0; refreshed.current = false;
         progress.select(ep.id, position.current);
         current.current = { ep, playlistId: listId };
+        inlineArchive.current=openedArchive;
       }
-      selection.current = rememberPlaybackSelection(r, chosen);
+      if(!openedArchive)selection.current = rememberPlaybackSelection(r, chosen);
       r.requestedAt = started;
       session.current = r; setMedia(r); setChoices(r.choices);
       bufferAhead.current = 0; durationRef.current = 0; playing.current = false;
@@ -352,7 +414,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     } finally { if (n === sequence.current) { transitioning.current = false; setBusy(false); } }
   };
   useEffect(() => {
-    if (!start || !active || !canPlay || startedFromSource.current || (!detail && start.playlistId)) return;
+    if (!start || internalCommit.current || !active || !canPlay || startedFromSource.current || (!detail && start.playlistId)) return;
     startedFromSource.current = true;
     if (!start.playlistId || !detail) {
       const match = detail?.playlists.flatMap(list => list.episodes).find(ep => ep.id === start.episodeId);
@@ -383,7 +445,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   }, [start, !!detail, active, canPlay]);
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (!playbackRequested || (!detail && (!entryEpisodeId && !homeResume || !!homeResume?.playlistId)) || start || !active || !canPlay || autoStarted.current) return;
+    if (internalCommit.current || !playbackRequested || (!detail && !homeResume?.cachedId && (!entryEpisodeId && !homeResume || !!homeResume?.playlistId)) || start || !active || !canPlay || autoStarted.current) return;
     autoStarted.current = true;
     const checked=homePreview&&!homeResume ? takeHomeProbe?.() : undefined;
     if(checked) {
@@ -391,8 +453,10 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       void play(checked.ep,"play",checked.playlistId,checked.selection,undefined,checked.media);
       return;
     }
-    if (homePreview && homeResume && !homeResume.playlistId) {
-      void play({ id:homeResume.episodeId,index:1 }, "play", undefined, selection.current, homeResume.positionSec);
+    if (homePreview && homeResume && (homeResume.cachedId || !homeResume.playlistId)) {
+      const localEpisode=episodeInDetail(detail,homeResume.episodeId,homeResume.playlistId);
+      if(homeResume.playlistId)setPlaylist(homeResume.playlistId);
+      void play(localEpisode??{ id:homeResume.episodeId,index:1 }, "play", homeResume.playlistId, selection.current, homeResume.positionSec);
       return;
     }
     if (homePreview && entryEpisodeId && !homeResume) { void play({ id: entryEpisodeId, index: 1 }, "play", undefined); return; }
@@ -480,8 +544,9 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     const url=captureVideoPosterStill(video);
     if(url){rememberVideoPosterStill(posterKey,url);setFirstFrame({key:posterKey,url});}
   };
-  const previousEpisode = currentList?.episodes[(currentList?.episodes.findIndex(e=>e.id===episode?.id) ?? 0)-1];
-  const nextEpisode = currentList?.episodes[(currentList?.episodes.findIndex(e=>e.id===episode?.id) ?? -1)+1];
+  const episodeSlot=currentList?.episodes.findIndex(e=>e.id===episode?.id)??-1;
+  const previousEpisode=episodeSlot>0?currentList?.episodes[episodeSlot-1]:undefined;
+  const nextEpisode=episodeSlot>=0?currentList?.episodes[episodeSlot+1]:undefined;
   const prepareNext = () => {
     if (!active || document.hidden || !fullPlayback || detailOpen || busy || !playing.current || !currentList || !session.current || current.current?.playlistId !== currentList.id || current.current?.ep.id !== episode?.id || bufferAhead.current < Math.min(12, durationRef.current > 0 ? Math.max(2,durationRef.current-position.current-.2) : 12)) return;
     if (!nextEpisode && currentList.next && plugin.methods.includes('media.listEpisodes')) {
@@ -504,42 +569,186 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     }, durationRef.current > 0 && durationRef.current - position.current < 60);
   };
   const advancing = useRef(false);
-  const advanceEpisode = async (direction: number) => {
-    const c=current.current,n=sequence.current;
-    if (busy || advancing.current || !active || !c) return;
-    const live=()=>viewActive.current && n===sequence.current;
-    advancing.current = true;
-    try {
-      if(direction<0) {
-        if(previousEpisode && !previousEpisode.locked) await play(previousEpisode);
-        return;
-      }
-      const existing=detail?.playlists.find(p=>p.id===c.playlistId);
-      const at=existing?.episodes.findIndex(ep=>ep.id===c.ep.id) ?? -1;
-      if(at>=0 && existing?.episodes[at+1] && !existing.episodes[at+1].locked) {
-        await play(existing.episodes[at+1],"play",existing.id);
-        return;
-      }
-      if(at>=0 && existing && (!existing.next || existing.episodes[at+1]?.locked)) {
-        advanceRecommendation(true);
-        return;
-      }
-      const loaded=detail || await metadataRequest.read<MediaDetail>(plugin,'media.getDetail',{id:mediaId});
-      if(!live()) return;
-      const found=await findHomeContinuation(loaded,c.ep.id,c.playlistId,(playlistId,cursor)=>
-        plugin.methods.includes('media.listEpisodes')
-          ? metadataRequest.read<Page<Episode>>(plugin,'media.listEpisodes',{mediaId,playlistId,cursor,limit:100})
-          : Promise.resolve({items:[],next:cursor}),live);
-      if(!live()) return;
-      if(found?.next && !found.next.locked) {
-        setDetail({...loaded,playlists:loaded.playlists.map(p=>p.id===found.list.id?found.list:p)});
-        setPlaylist(found.list.id);
-        await play(found.next,"play",found.list.id);
-      } else advanceRecommendation(true);
-    } catch(e) {
-      if(live() && (e as {code?:string}).code!=='CANCELLED') advanceRecommendation(true);
-    } finally {advancing.current=false;}
+  const previousVisit=[...playbackTrail.current].reverse().find(v=>eligibleSource(v.pluginId,v.playback?.revision));
+  const followingVisit=forwardTrail.current.find(v=>eligibleSource(v.pluginId,v.playback?.revision));
+  const corresponds=(visit:HomeResume|undefined,ep:Episode,listId?:string)=>!!visit&&visit.pluginId===plugin.meta.id&&
+    visit.item.id===mediaId&&visit.episodeId===ep.id&&(visit.playlistId??"")===(listId??"");
+  const canonicalPrevious=episode&&sameSeasonNeighbor(currentList,episode.id,-1);
+  const canonicalNext=episode&&sameSeasonNeighbor(currentList,episode.id,1);
+  const seasonHint=useSeasonLookahead(plugin,detail,currentList,episode?.id,active&&canPlay&&!detailOpen);
+  const seasonHintPoster=useAssetUrls(plugin.meta.id,seasonHint.target?.detail.cover?[seasonHint.target.detail.cover]:[])[0];
+  const [incomingSeason,setIncomingSeason]=useState<SeasonTarget&{resume?:boolean;playhead?:number}>();
+  const queuedSwipes=useQueuedSwipes();
+  const warmRecommendation=useHomeRecommendationLookahead(plugin,detail,episode??undefined,active&&canPlay&&fullPlayback&&!homePreview&&!detailOpen&&
+    !!episode&&currentList?.episodes.at(-1)?.id===episode.id&&!currentList?.next&&!seasonHint.target&&!followingVisit);
+  const recommendedPreview=!seasonHint.pending&&!seasonHint.target?warmRecommendation:undefined;
+  const pinnedRecommendation=useRef<HomeWarmPreview|undefined>(undefined);
+  const [neutralAdvance,setNeutralUi]=useState(false);
+  const neutralActive=useRef(false);
+  const setNeutralAdvance=(next:boolean)=>{neutralActive.current=next;setNeutralUi(next);};
+  const [neutralRetry,setNeutralRetry]=useState(false);
+  const neutralResolved=useRef(false), neutralStartedHandoff=useRef(false), neutralDeparture=useRef<HomeResume|undefined>(undefined);
+  const beginNeutral=()=>{pinnedRecommendation.current=recommendedPreview;neutralDeparture.current=terminalVisit.current??navigationVisit();neutralResolved.current=false;neutralStartedHandoff.current=false;setNeutralRetry(false);setNeutralAdvance(true);};
+  const reverseNeutral=()=>{pinnedRecommendation.current=undefined;neutralDeparture.current=undefined;discardSeason();if(app.homePreparing)app.cancelHomePreparation();setNeutralAdvance(false);};
+  useEffect(()=>{
+    if(!neutralAdvance){neutralDeparture.current=undefined;pinnedRecommendation.current=undefined;return;}
+    if(app.homePreparing)neutralStartedHandoff.current=true;
+    if(!active||detailOpen)setNeutralAdvance(false);
+    else if(neutralStartedHandoff.current&&!app.homePreparing)setNeutralRetry(true);
+  },[active,detailOpen,neutralAdvance,app.homePreparing]);
+  const resolveNeutral=()=>{
+    if(!neutralAdvance||seasonHint.pending||neutralResolved.current||!viewActive.current)return;
+    neutralResolved.current=true;
+    if(seasonHint.target&&!followingVisit&&!(homeHistory&&presentation.onHistoryNext)){
+      setNeutralAdvance(false);enterSeason(seasonHint.target);return;
+    }
+    if(advancing.current)manualAdvanceRequested.current=true;
+    const ticket=autoNavigation.current;
+    void advanceAfterEnd(true).finally(()=>{if(ticket===autoNavigation.current&&!autoEpisodeAction.current&&!advancing.current)setNeutralRetry(true);});
   };
+  useEffect(resolveNeutral,[neutralAdvance,seasonHint.pending]);
+  const retryNeutral=()=>{neutralResolved.current=false;neutralStartedHandoff.current=false;pinnedRecommendation.current=undefined;setNeutralRetry(false);resolveNeutral();};
+  const commitVisit=(source:InstalledPlugin,prepared:Omit<ExactPlayback,"media">&{media?:PreparedMedia},visit?:HomeResume)=>{
+    setNeutralAdvance(false);
+    void save().catch(()=>{});
+    const old=session.current, currentMedia=prepared.media;
+    if(old&&old.sessionId!==currentMedia?.sessionId)releaseAfterCommit.current.push(old.sessionId);
+    discardSeason();sequence.current++;request.cancelAll();
+    prefetch.clear();
+    internalCommit.current=true;startedFromSource.current=true;
+    const {detail:loaded,episode:ep,listId}=prepared;
+    session.current=currentMedia??null;current.current={ep,playlistId:listId};detailRef.current=loaded;
+    completed.current=false;startedCurrent.current=false;playing.current=false;transitioning.current=false;failedWhileHidden.current=false;
+    refreshed.current=false;attempted.current.clear();qualityAttempted.current.clear();manualQuality.current=false;
+    bufferAhead.current=0;durationRef.current=ep.durationSec??0;pagePending.current="";lastVisit.current="";
+    position.current=visit?.positionSec??0;inlineArchive.current=prepared.cachedId;
+    selection.current=prepared.cachedId||!currentMedia?prepared.selection:rememberPlaybackSelection(currentMedia,prepared.selection);
+    terminalVisit.current=visit?.ended?visit:undefined;pausedByViewer.current=!!visit?.playback?.paused;
+    if(source.meta.id===plugin.meta.id&&loaded.id===mediaId)progress.select(ep.id,position.current);
+    setRestoringEnd(!!visit?.ended);setRestorePaused(!!visit?.playback?.paused&&!visit.ended);setNaturalEnd(false);
+    setContinuousWork({source,id:loaded.id});setDetail(loaded);setEpisode(ep);setPlaylist(listId??"");
+    setEpisodePage(Math.floor(Math.max(0,(loaded.playlists.find(p=>p.id===listId)?.episodes.findIndex(e=>e.id===ep.id)??0))/50));
+    if(!homeHistory)setFullPlayback(true);
+    setDetailOpen(false);setBusy(!currentMedia);setError("");setChoices(currentMedia?.choices??null);setMedia(currentMedia??null);
+    storeMetadata(source,"media.getDetail",{id:loaded.id},loaded);
+    if(currentMedia)currentMedia.requestedAt=performance.now();
+  };
+  useEffect(()=>{
+    if(!incomingSeason||!active||!canPlay||mediaId!==incomingSeason.detail.id||current.current?.ep.id!==incomingSeason.episode.id)return;
+    const target=incomingSeason;
+    void play(target.episode,"play",target.list.id,selection.current,target.resume?target.playhead:0).finally(()=>{
+      setIncomingSeason(old=>old===target?undefined:old);
+    });
+  },[incomingSeason,active,canPlay,mediaId]);
+  const enterSeason=(target:SeasonTarget)=>{
+    if(!viewActive.current||!eligibleSource(plugin.meta.id,plugin.revision))return;
+    playbackTrail.current=extendTrail();forwardTrail.current=[];
+    if(fullPlayback)markManualCompletion();
+    commitVisit(plugin,{detail:target.detail,episode:target.episode,listId:target.list.id,selection:initialPlaybackSelection(plugin.meta.id)});
+    setIncomingSeason(target);
+  };
+  const navigateVisit=async(direction:-1|1,manual:boolean)=>{
+    const departed=terminalVisit.current??navigationVisit();
+    if(!departed)return false;
+    const move=movePlaybackTrail(playbackTrail.current,forwardTrail.current,departed,direction,v=>!!eligibleSource(v.pluginId,v.playback?.revision));
+    if(!move)return false;
+    if(trailBusy.current||autoEpisodeAction.current)return true;
+    const source=eligibleSource(move.visit.pluginId,move.visit.playback?.revision);
+    if(!source)return false;
+    trailBusy.current=true;
+    const generation=autoNavigation.current, identity=sequence.current;
+    const live=()=>viewActive.current&&generation===autoNavigation.current&&identity===sequence.current&&
+      !!eligibleSource(move.visit.pluginId,source.revision)&&(manual||latestHost.current.prefs.autoNext);
+    try{
+      const prepared=await prepareVisitedPlayback(source,move.visit,seasonRequest,live);
+      if(!live()){if(prepared)releaseMedia(prepared.media.sessionId);return true;}
+      if(!prepared){tellCacheStatus("暂时无法恢复这一集，滑动可重试");return true;}
+      const apply=()=>{
+        if(!live()){releaseMedia(prepared.media.sessionId);return;}
+        pendingSeason.current=undefined;
+        playbackTrail.current=move.back;forwardTrail.current=move.forward;
+        if(manual&&direction===1&&fullPlayback)markManualCompletion();
+        commitVisit(source,prepared,move.visit);
+      };
+      if(manual){apply();return true;}
+      pendingSeason.current=prepared.media;
+      autoEpisodeAction.current=()=>{autoEpisodeAction.current=undefined;apply();};
+      setAutoReturn(old=>({serial:old.serial+1,episode:prepared.episode,workTitle:prepared.detail.title,manual:false}));
+    }catch{if(live())tellCacheStatus("暂时无法恢复这一集，滑动可重试");}
+    finally{trailBusy.current=false;}
+    return true;
+  };
+  const resolvingPrevious=useRef(false);
+  const advanceEpisode = async(direction:-1|1)=>{
+    if(!active)return;
+    if(!current.current&&fullPlayback&&episode&&detail&&currentList?.episodes.some(e=>e.id===episode.id)){
+      current.current={ep:episode,playlistId:currentList.id};
+    }
+    if(!current.current)return;
+    if(direction===1){
+      if(neutralActive.current){queuedSwipes.add();return;}
+      // A new gesture can settle before React repaints the prior page.
+      // The cursor, not the painted episode or media request, is authoritative.
+      const cursor=current.current, metadata=detailRef.current;
+      const catalog=metadata&&"playlists" in metadata?metadata as MediaDetail:detail;
+      const list=catalog?.playlists.find(p=>p.id===cursor.playlistId);
+      const nextKnown=sameSeasonNeighbor(list,cursor.ep.id,1);
+      const following=forwardTrail.current.find(v=>eligibleSource(v.pluginId,v.playback?.revision));
+      if(fullPlayback&&nextKnown&&list&&catalog&&!corresponds(following,nextKnown,list.id)){
+        const picked={ ...selection.current, streamIndex:0,resolverStreamIndex:0 };
+        playbackTrail.current=extendTrail();forwardTrail.current=[];markManualCompletion();
+        commitVisit(plugin,{detail:catalog,episode:nextKnown,listId:list.id,selection:picked});
+        setIncomingSeason({detail:catalog,episode:nextKnown,list,resume:true});
+        return;
+      }
+      if(fullPlayback&&cursor.ep.id!==episode?.id){beginNeutral();return;}
+      // This click is tied to the card the gesture could already show. Never
+      // turn an unresolved drag into a delayed jump to a different title.
+      if(seasonHint.pending){beginNeutral();return;}
+      if(seasonHint.target&&!followingVisit&&!(homeHistory&&presentation.onHistoryNext)){
+        enterSeason(seasonHint.target);return;
+      }
+      if(fullPlayback){beginNeutral();return;}
+      if(!canonicalNext&&!nextEpisode&&!followingVisit){beginNeutral();return;}
+      await advanceAfterEnd(true);return;
+    }
+    if(advancing.current||autoEpisodeAction.current)discardSeason();
+    if(incomingSeason){setIncomingSeason(undefined);sequence.current++;request.cancelAll();setBusy(false);}
+    const c=current.current;
+    let backList=currentList, sameSeason=canonicalPrevious, adjacent=previousEpisode;
+    if(homeHistory&&!sameSeason&&!adjacent&&(!backList||!backList.episodes.some(ep=>ep.id===c.ep.id))){
+      if(resolvingPrevious.current)return;
+      resolvingPrevious.current=true;
+      const live=()=>viewActive.current&&current.current===c&&!!eligibleSource(plugin.meta.id,plugin.revision);
+      try {
+        const loaded=detail??await metadataRequest.read<MediaDetail>(plugin,"media.getDetail",{id:mediaId});
+        const found=loaded.id===mediaId&&await findHomeContinuation(loaded,c.ep.id,c.playlistId,(playlistId,cursor)=>
+          plugin.methods.includes("media.listEpisodes")?metadataRequest.read<Page<Episode>>(plugin,"media.listEpisodes",{mediaId,playlistId,cursor,limit:100}):
+            Promise.resolve({items:[],next:cursor}),live);
+        if(!live())return;
+        if(!found){tellCacheStatus("没能确认上一集，下滑可重试");return;}
+        backList=found.list;
+        const index=backList.episodes.findIndex(ep=>ep.id===c.ep.id);
+        sameSeason=sameSeasonNeighbor(backList,c.ep.id,-1);
+        adjacent=index>0?backList.episodes[index-1]:undefined;
+        setDetail({...loaded,playlists:loaded.playlists.map(list=>list.id===found.list.id?found.list:list)});
+        setPlaylist(backList.id);
+      }catch{if(live())tellCacheStatus("没能确认上一集，下滑可重试");return;}
+      finally{resolvingPrevious.current=false;}
+    }
+    const nextBack=sameSeason??(adjacent&&!adjacent.locked?adjacent:undefined);
+    if((!nextBack||corresponds(previousVisit,nextBack,backList?.id))&&await navigateVisit(-1,true))return;
+    if(nextBack){
+      const departed=terminalVisit.current??navigationVisit();
+      if(departed)forwardTrail.current=[departed,...forwardTrail.current].slice(0,80);
+      setRestoringEnd(false);setRestorePaused(false);setNaturalEnd(false);terminalVisit.current=undefined;
+      await play(nextBack,"play",backList?.id);
+    }else if(homeHistory) presentation.onPrevious?.();
+  };
+  useEffect(()=>{
+    if(!active||detailOpen||!fullPlayback){if(queuedSwipes.count.current)queuedSwipes.reset();return;}
+    if(!neutralAdvance&&episode&&queuedSwipes.take())void advanceEpisode(1);
+  },[active,detailOpen,fullPlayback,neutralAdvance,episode?.id,mediaId]);
   const privateVisit=(seconds=position.current):PrivacyVisit|undefined=>{
     const c=current.current,item=detailRef.current;
     if(!c||!item||completed.current||!Number.isFinite(seconds))return;
@@ -548,15 +757,27 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     return {kind:"media",pluginId:plugin.meta.id,mediaId,start:{...start,playlistId:c.playlistId??""}};
   };
   usePrivacyPlaybackProbe(app.privacyPlayback,active&&host.privacyGuard&&!host.privacyGreen,privateVisit);
+  function navigationVisit(seconds=position.current,ended=false):HomeResume|undefined{
+    const c=current.current,item=detailRef.current;
+    if(!c||!item)return;
+    return {pluginId:plugin.meta.id,item:{id:item.id,title:item.title,cover:item.cover,description:item.description,type:item.type,year:item.year,
+      episodeCount:item.episodeCount,totalEpisodes:item.totalEpisodes},episodeId:c.ep.id,playlistId:c.playlistId,
+      positionSec:homeVisitPosition(seconds,durationRef.current || c.ep.durationSec,ended),ended:ended||undefined,
+      cachedId:inlineArchive.current,playback:{episode:playbackVisitEpisode(c.ep),selection:{...selection.current},
+      paused:startedCurrent.current&&pausedByViewer.current,revision:plugin.revision}};
+  }
   const lastVisit = useRef("");
   const rememberVisit = (seconds: number, force = false) => {
     const c = current.current, item = detailRef.current;
-    if (c && item && viewActive.current && !completed.current) {
+    if (c && item && viewActive.current && !completed.current && !terminalVisit.current) {
+      const visit=navigationVisit(seconds);
+      if(visit)presentation.onVisit?.(visit);
+      // In-memory swipe history keeps the exact latest frame; disk writes stay rate limited.
       const key = JSON.stringify([c.playlistId,c.ep.id,Math.floor(seconds)]);
       if (!force && lastVisit.current === key) return;
       lastVisit.current = key;
       if(host.privacyGuard&&!host.privacyGreen)recordPrivacyVisit(privateVisit(seconds));
-      rememberHomeResume({pluginId:plugin.meta.id,item:{id:item.id,title:item.title,cover:item.cover,description:item.description,type:item.type,episodeCount:item.episodeCount,totalEpisodes:item.totalEpisodes},episodeId:c.ep.id,playlistId:c.playlistId,positionSec:seconds});
+      if(visit)rememberHomeResume(visit);
     }
   };
   const confirmSeasonPlayback = async (prepared: PreparedMedia | undefined, allowed: () => boolean) => {
@@ -576,41 +797,16 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     if (pendingSeason.current === prepared) { pendingSeason.current = undefined; releaseMedia(prepared.sessionId); }
     return false;
   };
-  const queueNextWork = async (from:MediaDetail, expected: NonNullable<ReturnType<typeof crossWorkSeasonOf>>, allowed: () => boolean) => {
-    let matches = matchingNextSeasonWorks(from.related ?? [], expected);
-    if (!matches.length && plugin.methods.includes("search.search")) {
-      const results = await seasonRequest<Page<MediaItem>>("call", {
-        id:plugin.meta.id, method:"search.search", args:{query:expected.query,limit:40},
-      }, 3500, {notifyAuth:false});
-      if (!allowed() || results.next) return false;
-      matches = matchingNextSeasonWorks(results.items, expected);
-    }
-    if (matches.length !== 1 || matches[0].status === "upcoming" || !allowed()) return false;
-    const candidate = matches[0];
-    const loaded = await seasonRequest<MediaDetail>("call", { id:plugin.meta.id, method:"media.getDetail", args:{id:candidate.id} }, 3500, {notifyAuth:false});
-    if (!allowed() || loaded.id !== candidate.id) return false;
-    const first = firstVerifiedWorkEpisode(loaded, expected);
-    if (!first) return false;
-    const target = { pluginId:plugin.meta.id, mediaId:loaded.id };
-    const entry = latestHost.current.library.find(row => row.pluginId === target.pluginId && row.mediaId === target.mediaId);
-    let saved = entry?.lastProgress;
-    if (!saved) {
-      const row = await seasonRequest<LibraryEntry | null>("library.get", target, 2000);
-      saved = row?.pluginId===target.pluginId && row.mediaId===target.mediaId ? row.lastProgress : undefined;
-    }
-    if (!allowed()) return false;
-    if (saved && (saved.pluginId !== target.pluginId || saved.mediaId !== target.mediaId)) saved = undefined;
-    const episode = resumeVerifiedSeason(first, saved);
-    const progress = saved?.playlistId===first.list.id && saved.episodeId===episode.id ? saved :
-      await seasonRequest<LocalProgress | null>("library.progress.get", { ...target, playlistId:first.list.id, episodeId:episode.id }, 2000);
-    if (!allowed()) return false;
-    const length = episode.durationSec || progress?.durationSec;
-    const positionSec = progress?.pluginId===target.pluginId && progress.mediaId===target.mediaId && progress.playlistId===first.list.id &&
-      progress.episodeId===episode.id && !progress.completed && Number.isFinite(progress.positionSec) && progress.positionSec>0 &&
-      (!length || progress.positionSec<length) ? progress.positionSec : 0;
+  const queueNextWork = async (from:MediaDetail, expected: NonNullable<ReturnType<typeof crossWorkSeasonOf>>, allowed: () => boolean, manual:boolean) => {
+    const warmed=seasonHint.target;
+    const season = warmed&&warmed.detail.id!==from.id?warmed:await findNextSeasonWork(from, expected, plugin.methods.includes("search.search") ? (query,cursor) =>
+      seasonRequest<Page<MediaItem>>("call", {id:plugin.meta.id, method:"search.search", args:{query,cursor,limit:40}}, 3500, {notifyAuth:false}) : undefined,
+      id => seasonRequest<MediaDetail>("call", {id:plugin.meta.id, method:"media.getDetail", args:{id}}, 3500, {notifyAuth:false}), allowed);
+    if (!season) return false;
+    const {detail:loaded,episode,list} = season;
     const chosen = initialPlaybackSelection(plugin.meta.id), { serverId, ...options } = chosen;
-    const key = preparationKey(episode, first.list.id, chosen)+loaded.id;
-    prefetch.offer(key, { id:plugin.meta.id, ...options, args:{mediaId:loaded.id,episodeId:episode.id,playlistId:first.list.id,serverId,reason:"preload"} }, true);
+    const key = preparationKey(episode, list.id, chosen)+loaded.id;
+    prefetch.offer(key, { id:plugin.meta.id, ...options, args:{mediaId:loaded.id,episodeId:episode.id,playlistId:list.id,serverId,reason:"preload"} }, true);
     const prepared = await prefetch.take(key);
     if (!prepared || !await confirmSeasonPlayback(prepared, allowed)) return false;
 
@@ -623,60 +819,71 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         app.homeHandoff.current=null;
         return;
       }
-      if (presentation.fullscreenScope) presentation.fullscreenScope.current=false;
-      const playlistId = first.list.id, episodeId = episode.id;
-      const seasonHandoff = offerSeasonHandoff({...target, playlistId, episodeId, media:checked, selection:chosen});
-      onSwitch(target.pluginId,target.mediaId,{playlistId,episodeId,positionSec,seasonHandoff});
+      playbackTrail.current=extendTrail();forwardTrail.current=[];
+      if(manualAdvanceRequested.current&&fullPlayback)markManualCompletion();
+      commitVisit(plugin,{detail:loaded,episode,listId:list.id,media:checked,selection:chosen});
     };
-    setAutoReturn(old=>({serial:old.serial+1,episode,season:expected.number,workTitle:loaded.title,work:true}));
+    setAutoReturn(old=>({serial:old.serial+1,episode,season:expected.number,workTitle:loaded.title,manual}));
     return true;
   };
-  const advanceAfterEnd = async () => {
+  const advanceAfterEnd = async (manual=false) => {
     const c = current.current, item = detailRef.current, n = sequence.current, nav = autoNavigation.current;
-    if (!c || !item || advancing.current) return;
+    if (!c || !item || autoEpisodeAction.current) return;
+    if(advancing.current){if(manual)manualAdvanceRequested.current=true;return;}
+    manualAdvanceRequested.current=manual;
     advancing.current = true;
-    const live = () => viewActive.current && n === sequence.current && nav === autoNavigation.current && completed.current;
+    const live = () => viewActive.current && n === sequence.current && nav === autoNavigation.current && (manualAdvanceRequested.current || completed.current);
+    const shouldAdvance=()=>manualAdvanceRequested.current || latestHost.current.prefs.autoNext;
+    const recommend=()=>advanceRecommendation(manualAdvanceRequested.current);
     try {
       const loaded = detail || await metadataRequest.read<MediaDetail>(plugin, 'media.getDetail', {id:mediaId});
       if (!live()) return;
-      if (loaded.id !== mediaId) { if (latestHost.current.prefs.autoNext) advanceRecommendation(); return; }
+      if (loaded.id !== mediaId) { if (shouldAdvance()) tellCacheStatus("没能确认下一集，上滑可重试"); return; }
       const found = await findHomeContinuation(loaded,c.ep.id,c.playlistId,(playlistId,cursor)=>
         plugin.methods.includes('media.listEpisodes')
           ? metadataRequest.read<Page<Episode>>(plugin,'media.listEpisodes',{mediaId,playlistId,cursor,limit:100})
           : Promise.resolve({items:[],next:cursor}),live);
       if (!live()) return;
+      if (!found && !homePreview && !neutralDeparture.current) { if(shouldAdvance())tellCacheStatus("没能确认下一集，上滑可重试");return; }
       const actual = found?.list.episodes.find(ep => ep.id === c.ep.id);
       const boundary = !!actual && !!found?.next && crossesExplicitSeasons(actual, found.next);
       const season = found && (!found.next || boundary) ? nextVerifiedSeason(loaded, found.list, c.ep.id, found.next) : undefined;
-      const saved = entry?.lastProgress;
-      const next = season
-        ? resumeVerifiedSeason(season, saved?.pluginId === plugin.meta.id && saved.mediaId === mediaId ? saved : undefined)
-        : boundary ? undefined : found?.next;
+      const next = sameSeasonNeighbor(found?.list,c.ep.id,1) ?? season?.episode ?? (boundary ? undefined : found?.next);
       const list = season?.list ?? found?.list;
-      if (found && !found.next && !season) {
+      // Playlist neighbors are authoritative inside a season. The recorded
+      // neighbor can supply its former playhead, never skip a canonical episode.
+      if(shouldAdvance()&&(!next||next.locked||corresponds(followingVisit,next,list?.id))&&
+        await navigateVisit(1,manualAdvanceRequested.current))return;
+      if(!live())return;
+      if (completed.current && found && !found.next && !season) {
         const count = Math.max(loaded.episodeCount ?? 0, found.list.episodes.length);
         // The current edge of an ongoing series is not the end of the series.
         if (loaded.status !== "ongoing" && (loaded.totalEpisodes === undefined || found.list.episodes.length >= loaded.totalEpisodes)) {
           finishHomeTitle(plugin.meta.id, item, count);
         }
       }
-      const auto = latestHost.current.prefs.autoNext;
+      const auto = shouldAdvance();
+      if(auto && !next && !season && found && !found.next && (pinnedRecommendation.current||homeHistory&&presentation.onHistoryNext)){
+        recommend();return;
+      }
       if (auto && !next && !season && found && !found.next) {
         const expected = crossWorkSeasonOf(loaded, found.list, c.ep.id);
         const permitted = () => {
           const latest = latestHost.current, provider = latest.sources.find(p => p.meta.id===plugin.meta.id);
-          return live() && latest.prefs.autoNext && provider?.revision===plugin.revision &&
+          return live() && shouldAdvance() && provider?.revision===plugin.revision &&
             (!plugin.meta.mature || latest.prefs.mature) && (!homePreview || !latest.prefs.homeAdultOnly || !!plugin.meta.mature);
         };
-        if (expected && permitted() && await queueNextWork(loaded, expected, permitted)) return;
+        if (expected && permitted() && await queueNextWork(loaded, expected, permitted, manualAdvanceRequested.current)) return;
         if (!live()) return;
       }
-      const action = playbackEndAction(latestHost.current.prefs.autoNext,next);
+      const action = playbackEndAction(shouldAdvance(),next);
       if (action !== "episode" || !next) {
         // A later manual opening must not replay the just-finished episode.
-        if (next && !next.locked && !season) rememberHomeResume({pluginId:plugin.meta.id,item,episodeId:next.id,playlistId:found!.list.id,positionSec:0});
-        else clearHomeResume(plugin.meta.id,mediaId,c.ep.id);
-        if(action==="recommendation") advanceRecommendation();
+        if (completed.current) {
+          if (next && !next.locked && !season) rememberHomeResume({pluginId:plugin.meta.id,item,episodeId:next.id,playlistId:found!.list.id,positionSec:0});
+          else clearHomeResume(plugin.meta.id,mediaId,c.ep.id);
+        }
+        if(action==="recommendation") recommend();
         return;
       }
       if (!list) return;
@@ -685,8 +892,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         const key = preparationKey(next, list.id, chosen), { serverId, ...options } = chosen;
         prefetch.offer(key, { id: plugin.meta.id, ...options, args: { mediaId, episodeId: next.id, playlistId: list.id, serverId, reason: "preload" } }, true);
         const prepared = await prefetch.take(key);
-        if (!await confirmSeasonPlayback(prepared, () => live() && latestHost.current.prefs.autoNext)) {
-          if (live() && latestHost.current.prefs.autoNext) advanceRecommendation();
+        if (!await confirmSeasonPlayback(prepared, () => live() && shouldAdvance())) {
+          if (live() && shouldAdvance()) recommend();
           return;
         }
       }
@@ -694,7 +901,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         autoEpisodeAction.current=undefined;
         const prepared = season ? pendingSeason.current : undefined;
         pendingSeason.current = undefined;
-        if (!live() || !latestHost.current.prefs.autoNext || (season && !prepared)) {
+        if (!live() || !shouldAdvance() || (season && !prepared)) {
           if (prepared) releaseMedia(prepared.sessionId);
           return;
         }
@@ -702,14 +909,17 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         setDetail({...loaded,playlists:loaded.playlists.map(p=>p.id===found?.list.id?found.list:p)});
         setPlaylist(list.id);
         setEpisodePage(Math.floor(Math.max(0,list.episodes.findIndex(ep=>ep.id===next.id)) / 50));
-        setDetailOpen(false);setFullPlayback(true);setPlayIntent(v=>v+1);
+        setNeutralAdvance(false);setDetailOpen(false);if(!homeHistory)setFullPlayback(true);setPlayIntent(v=>v+1);
         if (!season) rememberHomeResume({pluginId:plugin.meta.id,item,episodeId:next.id,playlistId:list.id,positionSec:0});
-        void play(next,"play",list.id,chosen,season ? undefined : 0,prepared);
+        playbackTrail.current=extendTrail();forwardTrail.current=[];
+        setRestoringEnd(false);setRestorePaused(false);setNaturalEnd(false);terminalVisit.current=undefined;
+        const manual=manualAdvanceRequested.current;
+        void play(next,"play",list.id,chosen,!manual || season ? 0 : undefined,prepared,manual&&fullPlayback?markManualCompletion:undefined);
       };
-      setAutoReturn(old=>({serial:old.serial+1,episode:next,season:season?.episode.season}));
+      setAutoReturn(old=>({serial:old.serial+1,episode:next,season:season?.episode.season,manual:manualAdvanceRequested.current}));
     } catch (e) {
       if (live() && (e as {code?:string}).code!=="CANCELLED") {
-        if(latestHost.current.prefs.autoNext) advanceRecommendation(); else setError(pluginError(e));
+        if(shouldAdvance()) tellCacheStatus("没能确认下一集，上滑可重试"); else setError(pluginError(e));
       }
     } finally { advancing.current=false; }
   };
@@ -727,6 +937,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     setPlayIntent(v=>v+1);
     setFullPlayback(true); setDetailOpen(false); autoStarted.current = true;
     if (current.current?.ep.id === ep.id && current.current.playlistId === (playlist || undefined) && media) return;
+    if(current.current && startedCurrent.current)playbackTrail.current=extendTrail();
+    forwardTrail.current=[];
     void play(ep);
   };
   const beginPlayback = () => {
@@ -756,7 +968,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const episodesPanel = <div className="hg-episode-picker"><div className="hg-section-title"><h3>选集</h3><span>{detail?.episodeCount ? `共 ${detail.episodeCount} 集` : `${currentList?.episodes.length || 0} 集`}</span></div>
     {(detail?.playlists.length || 0) > 1 && <div className="hpp-playlists" aria-label="播放列表">{detail?.playlists.map(p=><button key={p.id} aria-pressed={p.id===playlist} className={p.id===playlist?"selected":""} disabled={busy} onClick={()=>chooseList(p.id)}>{p.label||p.id}</button>)}</div>}
     {(currentList?.episodes.length || 0) > 50 && <div className="hg-episode-ranges" aria-label="分集范围">{Array.from({length:Math.ceil((currentList?.episodes.length || 0)/50)},(_,i)=><button key={i} aria-pressed={episodePage===i} onClick={()=>setEpisodePage(i)}>{i*50+1}–{Math.min((i+1)*50,currentList!.episodes.length)}</button>)}</div>}
-    {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=><button key={ep.id} title={ep.lockReason||ep.title} className={highlighted===ep.id?"selected":""} data-played={hasPlayedEpisode(ep.id)||undefined} aria-label={(ep.label||`第 ${ep.index} 集`)+(hasPlayedEpisode(ep.id)?"，已播放过":"")} aria-pressed={highlighted===ep.id} data-unavailable={ep.locked||!canPlay||undefined} disabled={busy||ep.locked||!canPlay} onClick={()=>beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{highlighted===ep.id&&<i aria-hidden="true"/>}{ep.locked&&<small>不可用</small>}</button>)}</div></section>)}
+    {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=><button key={ep.id} title={ep.lockReason||ep.title} className={highlighted===ep.id?"selected":""} data-played={hasPlayedEpisode(ep.id)||undefined} aria-label={(ep.label||`第 ${ep.index} 集`)+(hasPlayedEpisode(ep.id)?"，已播放过":"")} aria-pressed={highlighted===ep.id} data-unavailable={ep.locked||!canPlay||undefined} disabled={busy||ep.locked||!canPlay} onClick={()=>beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{ep.locked&&<small>不可用</small>}</button>)}</div></section>)}
     {!currentList?.episodes.length && <p className="hg-episode-empty">{detail ? "暂无分集，可尝试其他播放列表" : "正在读取分集…"}</p>}
     {currentList?.next && plugin.methods.includes("media.listEpisodes") && <button className="hg-load-episodes" disabled={busy} onClick={()=>void more()}>加载更多分集</button>}</div>;
   const playbackPanel=<><Notice error={error}/><div className="hpp-playback-options" aria-label="播放选择">{choices && <>
@@ -848,19 +1060,24 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   return <div ref={detailSurface} data-hg-return-home-ui={returnHomeUiOnly||undefined} data-hg-player-exiting={uiLeaving||undefined} data-hg-player-arrival={uiArrival} className={`legacy-media-page ${fullPlayback ? "hg-watching" : homePreview ? "hg-discovering" : "hg-detail-entry"}`}>
     {active && !busy && choices?.external && <div className="absolute inset-x-4 top-4 z-50"><ExternalPlayback key={choices.external.url} target={choices.external}/></div>}
     {playbackRequested &&
-    <PluginPlayer {...presentation} adoptSeasonPresentation={adoptSeasonPresentation} playIntent={playIntent} mode={fullPlayback ? "full" : "preview"} onOpenDetail={openDetail} detailSwipe={isMobile && !fullPlayback && homePreview ? detailSwipe : undefined} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} autoReturn={{serial:autoReturn.serial,go:autoReturn.episode?autoEpisodeAction.current:homePreview?(presentation.onRecommend ?? presentation.onNext):()=>app.returnToHomeRecommendations(plugin.meta.id,mediaId),fromRoute:!!autoReturn.work || (!autoReturn.episode&&!homePreview),manual:autoReturn.manual}} viewActive={active} active={active && !detailOpen && !transitioning.current} navigationActive={active && !detailOpen && (homePreview && !fullPlayback || !transitioning.current)} position={position.current} error={error} onRetry={refresh}
-      previousPreview={fullPlayback ? previousEpisode ? {title:previousEpisode.label || '上一集',poster:playbackPoster} : undefined : presentation.previousPreview}
-      nextPreview={autoReturn.episode && autoEpisodeAction.current ? {title:autoReturn.workTitle || (autoReturn.season ? `第 ${autoReturn.season} 季 · 第 ${autoReturn.episode.episodeNumber ?? autoReturn.episode.index} 集` : (autoReturn.episode.label || `第 ${autoReturn.episode.episodeNumber ?? autoReturn.episode.index} 集`)),poster:playbackPoster} : fullPlayback && nextEpisode ? {title:nextEpisode.label || '下一集',poster:playbackPoster} : presentation.nextPreview}
+    <PluginPlayer {...presentation} adoptSeasonPresentation={adoptSeasonPresentation} restartAtEnd={restoringEnd} restorePaused={restorePaused} playIntent={playIntent} mode={fullPlayback ? "full" : "preview"} onOpenDetail={openDetail} detailSwipe={isMobile && !fullPlayback && homePreview ? detailSwipe : undefined} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} autoReturn={{serial:autoReturn.serial,go:autoEpisodeAction.current,fromRoute:!!autoReturn.work || (!autoReturn.episode&&!homePreview),manual:autoReturn.manual}} viewActive={active} active={active && !holdUntilVisible && !detailOpen && !transitioning.current} navigationActive={active && !holdUntilVisible && !detailOpen && (fullPlayback||neutralAdvance||!!incomingSeason||homePreview && !fullPlayback || !transitioning.current)} position={position.current} error={error} onRetry={refresh}
+      previousPreview={neutralAdvance?{title:detail?.title||entryItem?.title||"上一条",poster:playbackPoster}:fullPlayback||homeHistory ? previousVisit&&!canonicalPrevious ? {title:previousVisit.item.title} : previousEpisode ? {title:previousEpisode.label || '上一集',poster:playbackPoster} : presentation.previousPreview : presentation.previousPreview}
+      nextPreview={seasonHint.target&&!followingVisit&&!(homeHistory&&presentation.onHistoryNext)&&(fullPlayback||homeHistory||naturalEnd)?{title:seasonHint.target.detail.title,poster:seasonHintPoster}:autoReturn.episode && autoEpisodeAction.current ? {title:autoReturn.workTitle || (autoReturn.season ? `第 ${autoReturn.season} 季 · 第 ${autoReturn.episode.episodeNumber ?? autoReturn.episode.index} 集` : (autoReturn.episode.label || `第 ${autoReturn.episode.episodeNumber ?? autoReturn.episode.index} 集`)),poster:playbackPoster} : (fullPlayback||homeHistory) && followingVisit&&!canonicalNext ? {title:followingVisit.item.title} : (fullPlayback||homeHistory) && nextEpisode ? {title:nextEpisode.label || '下一集',poster:playbackPoster} : recommendedPreview??presentation.nextPreview}
       onPanelChange={panel=>{if(panel==='detail'||panel==='episodes')setNeedsDetail(true);}}
-      title={(homePreview&&!fullPlayback?entryItem?.title:undefined)||detail?.title||entryItem?.title||presentation.title} author={detail?.author?.name||plugin.meta.name} description={detail?.description||entryItem?.description} score={detail?.score??entryItem?.score} poster={playbackPoster} onVideoDecoded={capturePoster}
+      title={(homePreview&&!fullPlayback?entryItem?.title:undefined)||detail?.title||entryItem?.title||presentation.title} author={detail?.author?.name||plugin.meta.name} description={detail?.description||entryItem?.description} score={detail?.score??entryItem?.score} poster={playbackPoster} onVideoDecoded={capturePoster} holdUnresolvedNeighbors={homeHistory} onPresentedFrame={onPresentedFrame} stageSilently={stageSilently||(!homePreview&&app.homePreparing)}
       qualityLabel={(choices?.resolver || choices?.source)?.streams.find(s=>s.index===(choices?.resolver || choices?.source)?.streamIndex)?.label}
       episodeLabel={episode?.label || (currentEpisodeNumber===undefined?undefined:String(currentEpisodeNumber))} episodeNumber={currentEpisodeNumber} episodeCount={detail?.episodeCount||entryItem?.episodeCount||confirmedEntry?.count||currentList?.episodes.length}
       social={detail&&active?<MediaInteractions compact plugin={plugin} detail={detail}/>:undefined}
       onBack={fullPlayback ? leavePlayback : onBack} favorite={!!entry?.tracking} onFavorite={detail||entryItem?favoriteAction:undefined} episodeLiked={episodeLiked} onEpisodeLike={likedEpisode?()=>{host.toggleEpisodeLike(likedEpisode,episodeLiked?undefined:cover);if(!episodeLiked&&host.prefs.autoCacheLiked)cacheCurrent();}:undefined}
       onEpisodeCache={likedEpisode?requestEpisodeCache:undefined} cacheMessage={cacheMessage} cachePercent={cachePercent}
       cachePrompt={cacheAsk?{current:()=>cacheCurrent(cacheAsk==="series"),all:cacheAsk==="series"?cacheAll:undefined,close:()=>setCacheAsk(false)}:undefined}
-      onPreviousEpisode={!busy&&previousEpisode&&!previousEpisode.locked?()=>void advanceEpisode(-1):undefined}
-      onNextEpisode={!busy && fullPlayback && episode ? ()=>void advanceEpisode(1) : undefined}
+      onPreviousEpisode={presentation.neutralAdvance?presentation.onPrevious:neutralAdvance||(!busy||!!incomingSeason)&&(previousVisit||canonicalPrevious||previousEpisode&&!previousEpisode.locked)?()=>{if(neutralAdvance){if(!queuedSwipes.take())reverseNeutral();return;}if(app.homePreparing)app.cancelHomePreparation();void advanceEpisode(-1);}:undefined}
+      onNextEpisode={fullPlayback && episode ? ()=>void advanceEpisode(1) : undefined}
+      onPrevious={neutralAdvance?reverseNeutral:homeHistory?(previousEpisode||canonicalPrevious||previousVisit||!currentList?.episodes.some(row=>row.id===episode?.id)||presentation.onPrevious?()=>void advanceEpisode(-1):undefined):presentation.onPrevious}
+      onNext={(homeHistory||homePreview&&naturalEnd&&!presentation.onHistoryNext)?()=>void advanceEpisode(1):presentation.onNext}
+      nextPending={false}
+      neutralAdvance={neutralAdvance||presentation.neutralAdvance} neutralRetry={neutralAdvance&&neutralRetry&&!app.homePreparing?retryNeutral:presentation.neutralRetry} neutralPreview={neutralAdvance?pinnedRecommendation.current:undefined} allowUnknownAdvance={presentation.allowUnknownAdvance||fullPlayback||!neutralAdvance&&!canonicalNext&&!nextEpisode&&!seasonHint.target}
+      onQuickSkip={homeHistory||naturalEnd||restoringEnd?undefined:presentation.onQuickSkip}
       panels={{detail:detailPanel,episodes:episodesPanel,playback:playbackPanel,cache:selectedEpisode?<OfflineEpisodePanel
         pluginId={plugin.meta.id} mediaId={mediaId} playlistId={cacheListId} initial={currentList?.episodes||[selectedEpisode.ep]}
         currentId={selectedEpisode.ep.id} load={loadCacheSeries}
@@ -869,13 +1086,13 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       onBuffer={seconds=>{bufferAhead.current=seconds;prepareNext();}}
       onSustainedStall={adaptQuality}
       onWaiting={()=>{visitDwell?.interrupt();playing.current=false;prefetch.stopWarm();}}
-      onPlaying={()=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;completed.current=false;playing.current=true;if(!startedCurrent.current&&current.current){
+      onPlaying={()=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;completed.current=false;playing.current=true;pausedByViewer.current=false;terminalVisit.current=undefined;setRestoringEnd(false);setRestorePaused(false);setNaturalEnd(false);if(!startedCurrent.current&&current.current){
         startedCurrent.current=true;
         notifyEpisodePlayed(plugin.meta.id,mediaId,current.current.playlistId,current.current.ep.id);
         void save().catch(e=>setError(pluginError(e)));
       }rememberVisit(position.current,true);progress.playing();if(homePreview && viewActive.current && !detailOpen && !document.hidden)recordHomeSourceExposure(plugin.meta.id,mediaId);prepareNext();}}
-      onStopped={()=>{visitDwell?.interrupt();playing.current=false;prefetch.stopWarm();if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;rememberVisit(position.current,true);progress.pause();void save().catch(e=>setError(pluginError(e)));}}
-      onEnded={()=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;if(completed.current)return;visitDwell?.finish();progress.end();completed.current=true;position.current=0;playing.current=false;void save().catch(e=>setError(pluginError(e)));if(active){if(homePreview||fullPlayback){const c=current.current;if(c){finishHomeEpisode(plugin.meta.id,mediaId,c.ep.id);clearHomeResume(plugin.meta.id,mediaId,c.ep.id);}void advanceAfterEnd();}else if(host.prefs.autoNext)presentation.onNext?.();}}} onFailure={failed}/>}
+      onStopped={()=>{if(neutralAdvance||presentation.neutralAdvance)return;visitDwell?.interrupt();playing.current=false;prefetch.stopWarm();if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;pausedByViewer.current=true;rememberVisit(position.current,true);progress.pause();void save().catch(e=>setError(pluginError(e)));}}
+      onEnded={()=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;if(completed.current)return;visitDwell?.finish();progress.end();terminalVisit.current=navigationVisit(position.current,true);if(terminalVisit.current)presentation.onVisit?.(terminalVisit.current);completed.current=true;setNaturalEnd(true);position.current=0;playing.current=false;void save().catch(e=>setError(pluginError(e)));if(active){if(homePreview||fullPlayback){const c=current.current;if(c){finishHomeEpisode(plugin.meta.id,mediaId,c.ep.id);clearHomeResume(plugin.meta.id,mediaId,c.ep.id);}if(!neutralAdvance){if(homePreview&&!homeHistory&&presentation.onHistoryNext)advanceRecommendation();else void advanceAfterEnd();}}else if(host.prefs.autoNext)presentation.onNext?.();}}} onFailure={failed}/>}
     {(detailOpen || detailMotion === "drag" || detailMotion === "settle") && active && <MediaDetailSheet modal={detailOpen} dismissByRightSwipe={isMobile} dismissByDownSwipe={isMobile} swipeMotion={detailMotion} item={detail || entryItem || null} poster={poster} source={plugin.meta.name} pluginId={plugin.meta.id} feedbackTags={itemTags}
       favorite={!!entry?.tracking} onFavorite={favoriteAction}
       cachePanel={canPlay && (selectedEpisode || currentList) ? <OfflineEpisodePanel pluginId={plugin.meta.id}
@@ -888,7 +1105,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       {episodesPanel}
       {detailOpen && detail && <div className="hg-detail-secondary"><button aria-pressed={!!entry?.tracking} onClick={()=>void host.put(plugin.meta.id,detail,{tracking:!entry?.tracking}).catch(e=>setError(pluginError(e)))}>{entry?.tracking ? "已追更" : "追更这部作品"}</button>{relatedPanel}<details><summary>更多作品信息</summary><MediaInteractions plugin={plugin} detail={detail}/><button onClick={manage}>管理此片源</button></details></div>}
     </MediaDetailSheet>}
-    {switching&&detail&&active&&<SourceSwitcher plugin={plugin} detail={detail} previousEpisode={current.current?.ep} getPosition={()=>position.current} beforeSwitch={save} onConfirm={onSwitch} onClose={()=>setSwitching(false)}/>}
+    {switching&&detail&&active&&<SourceSwitcher plugin={plugin} detail={detail} previousEpisode={current.current?.ep} getPosition={()=>position.current} beforeSwitch={save} onConfirm={(id,nextId,next)=>onSwitch(id,nextId,next?{...next,playbackTrail:extendTrail()}:undefined)} onClose={()=>setSwitching(false)}/>}
   </div>;
 }
 

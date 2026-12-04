@@ -22,7 +22,11 @@ export function recordPrivacyVisit(visit:PrivacyVisit|undefined) {
   try{
     if(!visit)return;
     // Persist only a work ID and viewing position, never stream URLs, cookies, or plugin data.
-    const value=visit.kind==="home" ? {...visit,resume:{...visit.resume,item:{id:visit.resume.item.id,title:visit.resume.item.title,type:visit.resume.item.type},openFull:visit.resume.openFull}} : visit;
+    const value=visit.kind==="home" ? {...visit,resume:{pluginId:visit.resume.pluginId,
+      episodeId:visit.resume.episodeId,playlistId:visit.resume.playlistId,positionSec:visit.resume.positionSec,
+      item:{id:visit.resume.item.id,title:visit.resume.item.title,type:visit.resume.item.type},openFull:visit.resume.openFull,openDetails:visit.resume.openDetails}}
+      :visit.kind==="media"?{...visit,start:{playlistId:visit.start.playlistId,episodeId:visit.start.episodeId,positionSec:visit.start.positionSec}}
+      :visit;
     localStorage.setItem(key,JSON.stringify(value));
   }catch{/* Best effort when storage is unavailable. */}
 }

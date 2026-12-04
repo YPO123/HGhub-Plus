@@ -77,6 +77,18 @@ pending.reject(new DOMException('pause','AbortError'));await flush();assert.equa
 setup();handle.current.play();video.readyState=4;video.fire('playing');video.currentTime=video.duration;video.fire('timeupdate');
 assert.equal(events.filter(event=>event==='ended').length,1,'terminal timeupdate synthesizes a missing end');video.fire('ended');assert.equal(events.filter(event=>event==='ended').length,1,'native ended is deduplicated after the fallback');cleanup();
 
+setup();handle.current.play();video.readyState=4;video.fire('playing');
+video.fire('seeking');video.currentTime=video.duration;video.fire('timeupdate');video.fire('seeked');video.fire('timeupdate');video.fire('ended');
+assert.equal(events.filter(event=>event==='ended').length,0,'scrubbing to the final frame must not auto-advance');
+video.fire('seeking');video.currentTime=99.85;video.fire('seeked');video.fire('timeupdate');
+assert.equal(events.filter(event=>event==='ended').length,0,'a restored position near the tail must not auto-advance');
+video.currentTime=video.duration;video.fire('timeupdate');
+assert.equal(events.filter(event=>event==='ended').length,1,'playback reaching the tail after valid seek still advances');cleanup();
+
+setup();handle.current.play();video.readyState=4;video.fire('playing');handle.current.pause();
+video.currentTime=video.duration;video.fire('timeupdate');
+assert.equal(events.filter(event=>event==='ended').length,0,'paused media at the tail must not auto-advance');cleanup();
+
 setup();handle.current.play();const disposed=video.requests.at(-1);cleanup();const before=events.length;
 disposed.reject(new DOMException('gone','NotAllowedError'));await flush();assert.equal(events.length,before);
 console.log('Playback state: stale/superseded play rejection, buffering cancellation, explicit pause/seek, autoplay denial, end fallback/deduplication and disposal passed.');

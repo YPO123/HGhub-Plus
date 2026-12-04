@@ -42,7 +42,7 @@ export function Sheet({ open, onClose, children, z = "z-40", dismissByDownSwipe=
     }
   }, [open]);
   const start=(id:number,x:number,y:number,target:EventTarget|null)=>{
-    if(!dismissByDownSwipe||!open||closing.current||!(target instanceof Element)||target.closest("button,a,input,select,textarea,summary"))return;
+    if(!dismissByDownSwipe||!open||closing.current||!(target instanceof Element)||target.closest('button,a,input,select,textarea,summary,[role="slider"]'))return;
     const scroll=target.closest<HTMLElement>(".legacy-panel-body")??undefined;
     if((scroll?.scrollTop??0)>1)return;
     drag.current={id,x,y,at:performance.now(),scroll,distance:0};

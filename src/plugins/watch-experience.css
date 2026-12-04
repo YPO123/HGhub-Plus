@@ -18,18 +18,15 @@
 .hg-speed-popover{position:absolute;padding:9px;color:#fff;background:#17171b;border:1px solid #ffffff24;border-radius:17px;box-shadow:0 12px 32px #0008}
 .hg-speed-title{display:flex;justify-content:space-between;align-items:center;padding:2px 4px 11px;font-size:13px;font-weight:650}
 .hg-speed-title span{color:#9da0a9;font-variant-numeric:tabular-nums}
-.hg-rate-slider{position:relative;height:44px;min-width:0;border-radius:9px;direction:ltr}
-.hg-rate-slider:has(input:focus-visible){outline:2px solid #71dcff;outline-offset:-2px}
-.hg-rate-slider input{position:absolute;inset:0;width:100%;height:100%;padding:0;margin:0;opacity:0;cursor:ew-resize;touch-action:none;user-select:none;-webkit-user-select:none}
-.hg-rate-scale{position:absolute;inset:0 16px;pointer-events:none}
-.hg-rate-track{position:absolute;inset:11px 0 auto;height:3px;border-radius:999px;background:#ffffff32}
-.hg-rate-fill{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:#71dcff}
-.hg-rate-thumb{position:absolute;top:50%;z-index:1;width:10px;height:10px;border-radius:50%;background:#e6f9ff;transform:translate(-50%,-50%);transition:width .12s,height .12s}
-.hg-rate-slider[data-held] .hg-rate-thumb{width:13px;height:13px}
-.hg-rate-tick{position:absolute;top:9px;display:grid;justify-items:center;gap:8px;transform:translateX(-50%);font-size:clamp(9px,2.6vw,11px);font-variant-numeric:tabular-nums;color:#ffffffa8;white-space:nowrap}
-.hg-rate-tick i{width:1px;height:7px;background:#ffffff52}
-.hg-rate-tick[data-selected]{color:#9ceaff;font-weight:650}
-@media(prefers-reduced-motion:reduce){.hg-rate-thumb{transition:none}}
+.hg-rate-wheel{position:relative;height:52px;min-width:0;overflow:hidden;isolation:isolate;border-radius:12px;direction:ltr;cursor:ew-resize;touch-action:none;user-select:none;-webkit-user-select:none}
+.hg-rate-wheel:focus-visible{outline:2px solid var(--p-primary,#71dcff);outline-offset:-2px}
+.hg-rate-wheel-highlight{position:absolute;top:8px;bottom:8px;left:50%;width:56px;transform:translateX(-50%);border-radius:9px;background:#8888882b;pointer-events:none}
+.hg-rate-wheel-mask{position:absolute;inset:0;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 22%,#000 78%,transparent);-webkit-mask-image:linear-gradient(90deg,transparent,#000 22%,#000 78%,transparent)}
+.hg-rate-wheel-track{position:absolute;left:50%;inset-block:0;display:flex;align-items:stretch;transition:transform 180ms cubic-bezier(.2,.7,.2,1)}
+.hg-rate-wheel[data-held] .hg-rate-wheel-track{transition:none}
+.hg-rate-wheel-track>span{flex:none;width:56px;display:grid;place-items:center;font-size:14px;font-weight:550;font-variant-numeric:tabular-nums;opacity:.52;white-space:nowrap}
+.hg-rate-wheel-track>span[data-selected]{font-size:17px;font-weight:700;opacity:1}
+@media(prefers-reduced-motion:reduce){.hg-rate-wheel-track{transition:none}}
 .hg-preview-actions{position:absolute;right:24px;bottom:130px;z-index:20;display:flex;flex-direction:column;gap:20px;color:#fff}
 .hg-preview-actions > button{display:grid;place-items:center;min-height:53px}
 .hg-preview-actions > button>span{display:grid;place-items:center;width:44px;height:44px;background:#11151abb;backdrop-filter:blur(12px);border-radius:50%}
@@ -121,7 +118,6 @@
 .hg-episode-picker .hpp-episodes button{position:relative;display:grid;place-content:center;justify-items:center;gap:3px;min-height:48px;border-radius:12px;background:var(--p-s3);font-size:15px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;padding:6px 2px}
 .hg-episode-picker .hpp-episodes button.selected{background:color-mix(in srgb,var(--p-primary) 14%,transparent);color:var(--p-primary)}
 .hg-episode-picker button[data-unavailable],.hg-episode-picker .hg-load-episodes:disabled{opacity:.35;cursor:not-allowed}
-.hg-episode-picker .hpp-episodes i{position:absolute;top:8px;right:8px;width:5px;height:5px;border-radius:50%;background:currentColor}
 .hg-episode-picker .hpp-episodes small{display:block;font-size:9px;font-weight:400;line-height:1.15}
 .hg-episode-picker h4{font-size:12px;margin:12px 0}
 .hg-episode-picker .hg-load-episodes{width:100%;padding:12px;background:var(--p-s3);border-radius:10px;margin-top:14px;font-size:12px}
@@ -430,7 +426,15 @@ button[data-feed-action="mute"][data-mute-hidden]{visibility:hidden;pointer-even
 }
 
 .hg-speed-badge-resting{background:rgba(0,0,0,.30);color:#fff}
-.hg-episode-picker .hpp-episodes button[data-played] span:first-child{color:var(--p-mut,#a4a4a8)}
+/* Keep the chip and offline badge identical to an unplayed episode; only the number recedes. */
+.hg-episode-picker .hpp-episodes button[data-played]:not([aria-pressed=true]):not([data-unavailable])>span:first-child{
+  color:color-mix(in srgb,var(--p-on,#f7f7f8) var(--hg-episode-seen-strength,52.5%),var(--p-s3,#333));
+  font-weight:450
+}
+.theme-light .hg-episode-picker{--hg-episode-seen-strength:72%}
+.hg-fs-side-panel .hg-episode-picker .hpp-episodes button[data-played]:not([aria-pressed=true]):not([data-unavailable])>span:first-child{
+  color:rgba(255,255,255,.53)
+}
 
 .hg-related[data-has-items]{margin:20px 0 8px}
 .hg-related-rail{display:flex;flex-wrap:nowrap;gap:12px;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:thin}

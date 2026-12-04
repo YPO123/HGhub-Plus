@@ -1,7 +1,42 @@
-import type { Category, MediaItem, Section } from "./protocol";
+import type { Category, Episode, MediaItem, Section } from "./protocol";
+import type { PlaybackSelection } from "./playbackSelection";
 
 export interface HomeResume {
-  pluginId: string; item: MediaItem; episodeId: string; playlistId?: string; positionSec: number; openFull?:boolean; openDetails?:boolean;
+  pluginId: string; item: MediaItem; episodeId: string; playlistId?: string; positionSec: number; openFull?:boolean; openDetails?:boolean; ended?:boolean; cachedId?:string; playback?:{ episode:Episode; selection:PlaybackSelection; paused?:boolean; revision:string };
+}
+/** A finished visit is shown paused on its final frame, not autoplayed into the next work again. */
+export function homeVisitPosition(position:number,duration:number|undefined,ended:boolean) {
+  const seconds=Number.isFinite(position)?Math.max(0,position):0;
+  return ended&&duration&&Number.isFinite(duration)&&duration>0?Math.max(0,duration-.2):seconds;
+}
+/** The continuous-player trail stays on its in-memory routes. No URLs, tokens or global history writes. */
+export function samePlaybackVisit(a:HomeResume,b:HomeResume) {
+  return a.pluginId===b.pluginId&&a.item.id===b.item.id&&a.episodeId===b.episodeId&&(a.playlistId??"")===(b.playlistId??"");
+}
+export function appendPlaybackVisit(trail:readonly HomeResume[],visit:HomeResume|undefined):readonly HomeResume[] {
+  if(!visit)return trail;
+  const last=trail.at(-1);
+  return [...(last&&samePlaybackVisit(last,visit)?trail.slice(0,-1):trail),visit].slice(-80);
+}
+/** Back and forward move a cursor over exact visits, never over guessed season titles. */
+export function movePlaybackTrail(
+  back:readonly HomeResume[],forward:readonly HomeResume[],current:HomeResume,direction:-1|1,available:(visit:HomeResume)=>boolean,
+) {
+  const side=direction<0?back:forward;
+  const index=direction<0?side.reduce((last,visit,i)=>available(visit)?i:last,-1):side.findIndex(available);
+  if(index<0)return;
+  const visit=side[index];
+  return direction<0
+    ? {visit,back:back.slice(0,index),forward:[current,...forward].slice(0,80)}
+    : {visit,back:appendPlaybackVisit(back,current),forward:forward.slice(index+1)};
+}
+export function splicePlaybackTrail<T>(queue:readonly T[],index:number,target:number,visited:readonly T[],same:(entry:T,visit:T)=>boolean) {
+  if(!visited.length)return {queue:[...queue],index:target};
+  const before=queue.slice(0,target);
+  // The still-mounted Home card may already stand for the same exact visit.
+  // Replace that placeholder only; don't erase older visits to the same series.
+  if(index<target&&before[index]&&visited.some(visit=>same(before[index],visit)))before.splice(index,1);
+  return {queue:[...before,...visited,...queue.slice(target)],index:before.length+visited.length};
 }
 const LAST = "hpp.home.last-viewed.v1";
 const DONE = "hpp.home.completed.v1";
@@ -48,7 +83,8 @@ export function readHomeResume(): HomeResume | null {
   } catch { return null; }
 }
 export function rememberHomeResume(visit: HomeResume) {
-  try { localStorage.setItem(LAST, JSON.stringify(visit)); } catch { /* best effort */ }
+  const {cachedId: _cachedId,playback: _playback,...resume}=visit;
+  try { localStorage.setItem(LAST, JSON.stringify(resume)); } catch { /* best effort */ }
 }
 export function clearHomeResume(pluginId: string, mediaId: string, episodeId: string) {
   const last = readHomeResume();

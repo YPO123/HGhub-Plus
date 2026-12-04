@@ -1,5 +1,5 @@
 import { isHomeArticle } from "./homeWatchState";
-import type { Episode, MediaDetail, MediaItem, Playlist } from "./protocol";
+import type { Episode, MediaDetail, MediaItem, Page, Playlist } from "./protocol";
 
 /** Related cards are suggestions; the separate continuation check verifies identity and availability. */
 export function relatedVideos(detail: MediaDetail): MediaItem[] {
@@ -16,11 +16,22 @@ const positiveSeason = (season: number | undefined): season is number => Number.
 export const crossesExplicitSeasons = (episode: Episode, following: Episode) =>
   episode.season !== undefined && following.season !== undefined && episode.season !== following.season;
 
+/** Episode-picker jumps never redefine adjacency in the provider's list. */
+export function sameSeasonNeighbor(list:Playlist|undefined,episodeId:string,direction:-1|1) {
+  const episodes=list?.episodes??[],at=episodes.findIndex(ep=>ep.id===episodeId);
+  if(at<0)return;
+  for(let i=at+direction;i>=0&&i<episodes.length;i+=direction){
+    const candidate=episodes[i];
+    if(crossesExplicitSeasons(episodes[at],candidate))return;
+    if(!candidate.locked)return candidate;
+  }
+}
+
 /** Only true adjacent seasons inside the same opaque HPP work ID. */
 export function nextVerifiedSeason(
   detail: MediaDetail, current: Playlist, episodeId: string, following?: Episode,
 ): { list: Playlist; episode: Episode } | undefined {
-  if (detail.status === "upcoming" || !regular(current) || current.next) return;
+  if (detail.status === "upcoming" || !regular(current) || (!following && current.next)) return;
   const at = current.episodes.findIndex(ep => ep.id === episodeId);
   const episode = current.episodes[at];
   if (!episode || !positiveSeason(episode.season) || current.episodes.filter(ep => ep.id === episodeId).length !== 1) return;
@@ -34,7 +45,7 @@ export function nextVerifiedSeason(
     if (following.id !== after[0]?.id || !starts(current, following) || following.locked) return;
     return { list: current, episode: following };
   }
-  if (after.length || detail.status === "ongoing") return;
+  if (after.length) return;
   // Other lists may be alternate tracks or extras. Use only a unique, complete
   // continuation with an explicit first episode; don't guess from labels or IDs.
   const alternatives = detail.playlists.filter(list => list.id !== current.id && regular(list) &&
@@ -45,18 +56,6 @@ export function nextVerifiedSeason(
   const target = matches.length === 1 ? matches[0] : undefined;
   if (!target || target.episodes[0].locked) return;
   return { list: target, episode: target.episodes[0] };
-}
-
-export function resumeVerifiedSeason(
-  target: { list: Playlist; episode: Episode },
-  progress: { playlistId?: string; episodeId: string; positionSec: number; completed?: boolean } | undefined,
-): Episode {
-  if (progress?.playlistId !== target.list.id || progress.completed ||
-      !Number.isFinite(progress.positionSec) || progress.positionSec <= 0) return target.episode;
-  const matched = target.list.episodes.find(ep => ep.id === progress.episodeId &&
-    ep.season === target.episode.season && !ep.locked &&
-    (!ep.durationSec || progress.positionSec < ep.durationSec));
-  return matched ?? target.episode;
 }
 
 // Normalize typography, not words. Remakes, subtitles and partial matches stay manual.
@@ -70,27 +69,52 @@ const seasonNumber = (value: string) => {
 };
 export function titledSeason(title: string) {
   const normalized = title.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
-  const suffix = /(\(\s*)?第\s*([\d零一二三四五六七八九十两兩]+)\s*季\s*(\))?$/.exec(normalized) ??
+  const suffix = /(\(\s*)?第\s*([\d零一二三四五六七八九十两兩]+(?:\s+[\d零一二三四五六七八九十两兩]+)*)\s*季\s*(\))?$/.exec(normalized) ??
     /(?:(\(\s*)|\s+)(?:season\s*|s)(\d{1,2})\s*(\))?$/.exec(normalized);
   if (!suffix) return { base: normalized, number: 1, explicit: false };
-  const number = seasonNumber(suffix[2]), base = normalized.slice(0, suffix.index).trim();
+  const number = seasonNumber(suffix[2].replace(/\s+/g,"")), base = normalized.slice(0, suffix.index).trim();
   if (!!suffix[1] !== !!suffix[3] || !base || !number) return undefined;
   return { base, number, explicit: true };
 }
 
+const seriesKey=(base:string)=>base.replace(/(\p{Script=Han}) +(?=\p{Script=Han})/gu,"$1");
+/** Fresh feed candidates must not reintroduce a departed season under another catalog ID. */
+export function isDepartedSeasonCandidate(
+  from: {pluginId:string;mediaId:string;item?:MediaItem;season?:number}, pluginId:string, item:MediaItem,
+) {
+  if(from.pluginId!==pluginId)return false;
+  const source=from.item, outgoing=source&&titledSeason(source.title), candidate=titledSeason(item.title);
+  const season=from.season??outgoing?.number;
+  const equalBase=!!(outgoing&&candidate&&seriesKey(outgoing.base)===seriesKey(candidate.base));
+  if(item.id===from.mediaId) {
+    // A combined listing can explicitly name a sibling season with the same work ID.
+    return !(equalBase&&candidate?.explicit&&season!==undefined&&candidate.number!==season);
+  }
+  if(!source||!candidate||!equalBase||season!==candidate.number)return false;
+  if(source.type==='movie'||source.type==='live'||item.type==='movie'||item.type==='live')return false;
+  if(source.type&&source.type!=='other'&&item.type&&item.type!=='other'&&source.type!==item.type)return false;
+  return !(source.year&&item.year&&source.year!==item.year);
+}
 export function crossWorkSeasonOf(detail: MediaDetail, current: Playlist, episodeId: string) {
-  if (!regular(current) || current.next || detail.status === "ongoing" || detail.status === "upcoming" ||
+  if (!regular(current) || current.next || detail.status === "upcoming" ||
     detail.type === "movie" || detail.type === "live" || isHomeArticle(detail)) return;
   if (current.episodes.at(-1)?.id !== episodeId || current.episodes.filter(ep => ep.id === episodeId).length !== 1) return;
   const declared = Math.max(detail.episodeCount ?? 0, detail.totalEpisodes ?? 0);
+  // Some providers keep a work marked ongoing after publishing its next
+  // separately listed season. A verified exact sequel is stronger evidence
+  // than that flag, but never skip a known, not-yet-listed episode.
   if (declared > current.episodes.length) return;
   const title = titledSeason(detail.title);
   if (!title?.base || title.number >= 99 || current.episodes.some(ep => ep.season !== undefined && ep.season !== title.number)) return;
   const number = title.number + 1, digits = "零一二三四五六七八九";
   const chineseNumber = number < 10 ? digits[number] :
     (number < 20 ? "" : digits[Math.floor(number/10)]) + "十" + (number%10 ? digits[number%10] : "");
-  const query = /\p{Script=Han}/u.test(title.base) ? `${title.base}第${chineseNumber}季` : `${title.base} Season ${number}`;
-  return { id: detail.id, base: title.base, number, type: detail.type, query };
+  const isChinese=/\p{Script=Han}/u.test(title.base);
+  const separator=/\s(?:\(\s*)?第/u.test(detail.title.normalize("NFKC").slice(title.base.length))?" ":"";
+  const query=isChinese?`${title.base}${separator}第${chineseNumber}季`:`${title.base} Season ${number}`;
+  const compact=seriesKey(title.base);
+  const alternatives=isChinese?[`${title.base}${separator?"":" "}第${chineseNumber}季`,`${compact} 第${chineseNumber}季`,title.base,compact]:[title.base];
+  return { id: detail.id, base: title.base, number, type: detail.type, query, alternatives };
 }
 type WorkSeason = NonNullable<ReturnType<typeof crossWorkSeasonOf>>;
 export function matchingNextSeasonWorks(works: readonly MediaItem[], expected: WorkSeason) {
@@ -99,7 +123,7 @@ export function matchingNextSeasonWorks(works: readonly MediaItem[], expected: W
     if (item.id === expected.id || item.type === "movie" || item.type === "live" || isHomeArticle(item) ||
       (expected.type && expected.type !== "other" && item.type && item.type !== "other" && item.type !== expected.type)) continue;
     const season = titledSeason(item.title);
-    if (season?.explicit && season.base === expected.base && season.number === expected.number) matches.set(item.id, item);
+    if (season?.explicit && seriesKey(season.base) === seriesKey(expected.base) && season.number === expected.number) matches.set(item.id, item);
   }
   return [...matches.values()];
 }
@@ -109,9 +133,40 @@ export function firstVerifiedWorkEpisode(detail: MediaDetail, expected: WorkSeas
   if (detail.status === "upcoming" || !matchingNextSeasonWorks([detail], expected).length) return;
   const list = detail.playlists.find(list => !list.kind || list.kind === "main");
   const episode = list?.episodes[0];
-  if (!list || !episode || episode.locked || episode.index !== 1 ||
-    (episode.episodeNumber !== undefined && episode.episodeNumber !== 1) ||
+  if (!list || !episode || episode.locked || (episode.episodeNumber ?? episode.index) !== 1 ||
     list.episodes.some(ep => ep.season !== undefined && ep.season !== expected.number) ||
     list.episodes.filter(ep => ep.id === episode.id || ep.episodeNumber === 1).length !== 1) return;
   return { list, episode };
+}
+
+/** Searches only the current source; ambiguous, unavailable, or unrelated results never auto-play. */
+export async function findNextSeasonWork(
+  from: MediaDetail, expected: WorkSeason,
+  search: ((query: string, cursor?: string) => Promise<Page<MediaItem>>) | undefined,
+  read: (id: string) => Promise<MediaDetail>,
+  allowed: () => boolean,
+) {
+  if (!allowed()) return;
+  let matches = matchingNextSeasonWorks(from.related ?? [], expected);
+  if (!matches.length && search) {
+    for(const query of new Set([expected.query,...expected.alternatives])){
+      let cursor:string|undefined;
+      const seen=new Set<string>(), candidates:MediaItem[]=[];
+      do{
+        const page=await search(query,cursor);
+        if(!allowed())return;
+        candidates.push(...page.items);
+        cursor=page.next || undefined;
+        if(cursor&&(seen.has(cursor)||seen.size>=2))return;
+        if(cursor)seen.add(cursor);
+      }while(cursor);
+      matches=matchingNextSeasonWorks(candidates,expected);
+      if(matches.length)break;
+    }
+  }
+  if (matches.length !== 1 || matches[0].status === "upcoming" || !allowed()) return;
+  const detail = await read(matches[0].id);
+  if (!allowed() || detail.id !== matches[0].id) return;
+  const first = firstVerifiedWorkEpisode(detail, expected);
+  if (first) return { detail, ...first };
 }
